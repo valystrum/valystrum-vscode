@@ -1,0 +1,877 @@
+{
+  "version": 1,
+  "request": {
+    "authorization": "Bearer vsi_",
+    "Valystrum-Ide-Contract": "required, an integer",
+    "Valystrum-Ide-Client": "optional, <name>/<semver>"
+  },
+  "response": {
+    "Valystrum-Ide-Contract": "the version served",
+    "Valystrum-Ide-Contract-Supported": "every version served, comma separated",
+    "success": "{ ok: true, data }",
+    "refusal": "{ ok: false, error: { code, message, retryAfter? } }"
+  },
+  "errors": {
+    "contract_required": 400,
+    "invalid_request": 400,
+    "invalid_token": 401,
+    "switched_off": 403,
+    "not_available": 403,
+    "not_on_plan": 403,
+    "suspended": 403,
+    "network_not_allowed": 403,
+    "second_factor_required": 403,
+    "unknown_repository": 404,
+    "too_large": 413,
+    "too_many_files": 422,
+    "invalid_path": 422,
+    "secret_file": 422,
+    "too_many_packages": 422,
+    "invalid_package": 422,
+    "update_required": 426,
+    "rate_limited": 429,
+    "internal_error": 500,
+    "paused": 503
+  },
+  "limits": {
+    "files": 5,
+    "fileBytes": 512000,
+    "requestBytes": 2000000,
+    "packages": 500,
+    "pathChars": 1024,
+    "repoChars": 300,
+    "branchChars": 255,
+    "perMinute": {
+      "address": 300,
+      "connection": 120,
+      "filesPerPerson": 20,
+      "filesPerOrganisation": 120,
+      "packageChecksPerPerson": 10
+    }
+  },
+  "endpoints": {
+    "GET /api/ide/findings": {
+      "query": [
+        "repo",
+        "branch"
+      ],
+      "etag": true,
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repository": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "fullName": {
+                "type": "string"
+              },
+              "defaultBranch": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "provider",
+              "fullName",
+              "defaultBranch"
+            ],
+            "additionalProperties": false
+          },
+          "scan": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "branch": {
+                    "type": "string"
+                  },
+                  "commitSha": {
+                    "type": "string"
+                  },
+                  "scannedAt": {
+                    "type": "string"
+                  },
+                  "passed": {
+                    "type": "boolean"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "branch",
+                  "commitSha",
+                  "scannedAt",
+                  "passed",
+                  "url"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "otherBranch": {
+            "type": "boolean"
+          },
+          "asset": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "internetFacing": {
+                    "type": "boolean"
+                  },
+                  "businessImpact": {
+                    "type": "string"
+                  },
+                  "attackPaths": {
+                    "type": "number"
+                  },
+                  "topAttackPath": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "internetFacing",
+                  "businessImpact",
+                  "attackPaths",
+                  "topAttackPath"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "controls": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "framework": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "title",
+                "framework"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "sast",
+                    "iac"
+                  ]
+                },
+                "ruleId": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "severity": {
+                  "type": "string"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "number"
+                },
+                "endLine": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "column": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "endColumn": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "cwe": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "fix": {
+                  "type": "string"
+                },
+                "suppressed": {
+                  "type": "boolean"
+                },
+                "finding": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "number": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "reviewAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "deadline": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "overdue": {
+                          "type": "boolean"
+                        },
+                        "url": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "number",
+                        "status",
+                        "reason",
+                        "reviewAt",
+                        "deadline",
+                        "overdue",
+                        "url"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "ruleId",
+                "title",
+                "message",
+                "severity",
+                "file",
+                "line",
+                "endLine",
+                "column",
+                "endColumn",
+                "cwe",
+                "fix",
+                "suppressed",
+                "finding"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "severity": {
+                  "type": "string"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "number"
+                },
+                "fixture": {
+                  "type": "boolean"
+                },
+                "finding": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "number": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "reviewAt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "deadline": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "overdue": {
+                          "type": "boolean"
+                        },
+                        "url": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "number",
+                        "status",
+                        "reason",
+                        "reviewAt",
+                        "deadline",
+                        "overdue",
+                        "url"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "type",
+                "severity",
+                "file",
+                "line",
+                "fixture",
+                "finding"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "packages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "ecosystem": {
+                  "type": "string"
+                },
+                "licence": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "risk": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "risk"
+                  ],
+                  "additionalProperties": false
+                },
+                "advisories": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "cve": {
+                        "type": "string"
+                      },
+                      "severity": {
+                        "type": "string"
+                      },
+                      "fixedVersion": {
+                        "type": "string"
+                      },
+                      "kev": {
+                        "type": "boolean"
+                      },
+                      "epss": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "cve",
+                      "severity",
+                      "fixedVersion",
+                      "kev",
+                      "epss"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "name",
+                "version",
+                "ecosystem",
+                "licence",
+                "advisories"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "more": {
+            "type": "object",
+            "properties": {
+              "findings": {
+                "type": "number"
+              },
+              "secrets": {
+                "type": "number"
+              },
+              "packages": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "findings",
+              "secrets",
+              "packages"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "repository",
+          "scan",
+          "otherBranch",
+          "asset",
+          "controls",
+          "findings",
+          "secrets",
+          "packages",
+          "more"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "POST /api/ide/scan": {
+      "body": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "branch": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "files": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "content"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "repo",
+          "files"
+        ],
+        "additionalProperties": false
+      },
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "delayed",
+              "unavailable"
+            ]
+          },
+          "retryAfter": {
+            "type": "number"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "scanned": {
+                  "type": "boolean"
+                },
+                "cached": {
+                  "type": "boolean"
+                },
+                "findings": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "sast",
+                          "iac",
+                          "secret"
+                        ]
+                      },
+                      "ruleId": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "message": {
+                        "type": "string"
+                      },
+                      "severity": {
+                        "type": "string"
+                      },
+                      "line": {
+                        "type": "number"
+                      },
+                      "endLine": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "column": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "endColumn": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "cwe": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "fix": {
+                        "type": "string"
+                      },
+                      "suppressed": {
+                        "type": "boolean"
+                      },
+                      "finding": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "type": "string"
+                              },
+                              "number": {
+                                "type": [
+                                  "number",
+                                  "null"
+                                ]
+                              },
+                              "status": {
+                                "type": "string"
+                              },
+                              "url": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "number",
+                              "status",
+                              "url"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "ruleId",
+                      "title",
+                      "message",
+                      "severity",
+                      "line",
+                      "endLine",
+                      "column",
+                      "endColumn",
+                      "cwe",
+                      "fix",
+                      "suppressed",
+                      "finding"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "path",
+                "scanned",
+                "cached",
+                "findings"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "rulesets": {
+            "type": "object",
+            "properties": {
+              "sast": {
+                "type": "string"
+              },
+              "iac": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "status",
+          "files",
+          "rulesets"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "POST /api/ide/packages/check": {
+      "body": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "packages": {
+            "minItems": 1,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ecosystem": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "ecosystem",
+                "name",
+                "version"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "packages"
+        ],
+        "additionalProperties": false
+      },
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "vulnerable": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ecosystem": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "advisories": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "severity": {
+                        "type": "string"
+                      },
+                      "fixedVersion": {
+                        "type": "string"
+                      },
+                      "summary": {
+                        "type": "string"
+                      },
+                      "kev": {
+                        "type": [
+                          "boolean",
+                          "null"
+                        ]
+                      },
+                      "epss": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "severity",
+                      "fixedVersion",
+                      "summary",
+                      "kev",
+                      "epss"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "ecosystem",
+                "name",
+                "version",
+                "advisories"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "unanswered": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "vulnerable",
+          "unanswered"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}
