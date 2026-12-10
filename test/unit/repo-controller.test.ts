@@ -1,0 +1,174 @@
+import { strict as assert } from "node:assert";
+import { describe, it } from "node:test";
+import type { ApiResult, Failure } from "../../src/core/api.ts";
+import type { IdeFindings } from "../../src/core/contract.ts";
+import { toSnapshot, type Snapshot } from "../../src/core/cache.ts";
+import { RepoController, type RepoControllerDeps } from "../../src/core/repo-controller.ts";
+import { until } from "./helpers.ts";
+
+const BASE = "https://app.example.test";
+const row = { id: "f1", number: 1, status: "open", reason: "", reviewAt: null, deadline: null, overdue: false, url: "u" };
+const site = (file: string, line: number, severity = "high", rule = "r1") => ({ kind: "sast" as const, ruleId: rule, title: "T", message: "M", severity, file, line, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: row });
+const data = (findings = [site("a.ts", 3), site("b.ts", 9, "low")]): IdeFindings => ({
+  repository: { id: "r", provider: "github", fullName: "acme/web", defaultBranch: "main" },
+  scan: { id: "s", branch: "main", commitSha: "abc1234567", scannedAt: "2026-12-10T00:00:00Z", passed: false, url: "u" },
+  otherBranch: false, asset: null, controls: [], findings, secrets: [], packages: [], more: { findings: 0, secrets: 0, packages: 0 },
+});
+const okR = (d: IdeFindings, etag = '"e1"'): ApiResult<IdeFindings> => ({ ok: true, data: d, etag });
+const fail = (kind: Failure["kind"], more: Partial<Failure> = {}): ApiResult<IdeFindings> => ({ ok: false, failure: { kind, message: kind, ...more } });
+
+function rig(answer: (name: string, branch: string | null, etag: string | undefined, n: number) => ApiResult<IdeFindings>, snap: Snapshot | null = null, over: Partial<RepoControllerDeps> = {}) {
+  const asked: Array<{ name: string; etag?: string }> = [];
+  const saved: Snapshot[] = [];
+  let changes = 0;
+  const c = new RepoController({
+    baseUrl: BASE,
+    findings: async (n, b, e) => { asked.push({ name: n, etag: e }); return answer(n, b, e, asked.length); },
+    store: { load: () => snap, save: (s) => saved.push(s) },
+    onChange: () => { changes++; },
+    backoff: () => 10,
+    ...over,
+  });
+  return { c, asked, saved, get changes() { return changes; } };
+}
+
+describe("finding the repository", () => {
+  it("asks for each name the remote could go by until one is known", async () => {
+    const r = rig((n) => (n === "Shop/web" ? okR(data()) : fail("unknown_repository")));
+    await r.c.setSource({ candidates: ["web", "Shop/web", "acme/Shop/web"], branch: "main" });
+    assert.deepEqual(r.asked.map((a) => a.name), ["web", "Shop/web"]);
+    assert.equal(r.c.name, "Shop/web");
+    assert.equal(r.c.state.kind, "ready");
+    assert.deepEqual(r.c.target, { repo: "Shop/web", branch: "main" });
+  });
+  it("says so when Valystrum knows none of them, with the names it tried", async () => {
+    const r = rig(() => fail("unknown_repository"));
+    await r.c.setSource({ candidates: ["acme/web"], branch: null });
+    assert.deepEqual(r.c.state, { kind: "unknown_repository", tried: ["acme/web"] });
+    assert.equal(r.c.target, null);
+    assert.deepEqual(r.c.all(), []);
+  });
+  it("says so when there is no remote", async () => {
+    const r = rig(() => okR(data()));
+    await r.c.setSource(null);
+    assert.equal(r.c.state.kind, "no_remote");
+    assert.equal(r.asked.length, 0);
+  });
+  it("does not ask for the other names once one is known, and sends the ETag", async () => {
+    const r = rig((_n, _b, e) => (e ? ({ ok: true, notModified: true } as const) : okR(data())));
+    await r.c.setSource({ candidates: ["a/b"], branch: "main" });
+    await r.c.refresh();
+    assert.equal(r.asked[1]!.etag, '"e1"');
+    assert.equal(r.c.state.kind, "ready");
+    assert.equal(r.c.all().length, 2, "a 304 keeps what is shown");
+  });
+  it("does nothing again for the same source", async () => {
+    const r = rig(() => okR(data()));
+    await r.c.setSource({ candidates: ["a/b"], branch: "main" });
+    await r.c.setSource({ candidates: ["a/b"], branch: "main" });
+    assert.equal(r.asked.length, 1);
+    await r.c.setSource({ candidates: ["a/b"], branch: "dev" });
+    assert.equal(r.asked.length, 2);
+  });
+});
+
+describe("what it shows", () => {
+  it("lists findings worst first, by file and line, and filters by the lowest severity and by what is quiet", async () => {
+    const r = rig(() => okR(data([site("z.ts", 1, "low"), site("a.ts", 9, "critical"), site("a.ts", 2, "high"), { ...site("q.ts", 1, "high"), finding: { ...row, status: "accepted_risk" } }])));
+    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    assert.deepEqual(r.c.all().map((f) => `${f.file}:${f.line}`), ["a.ts:9", "a.ts:2", "z.ts:1"]);
+    assert.deepEqual(r.c.all("high").map((f) => f.file), ["a.ts", "a.ts"]);
+    assert.equal(r.c.all("low", true).length, 4, "quiet ones are there when asked for");
+    assert.deepEqual(r.c.files("high"), ["a.ts"]);
+  });
+  it("replaces a file's findings with its preview, and keeps the others", async () => {
+    const r = rig(() => okR(data()));
+    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    r.c.applyPreview([{ path: "a.ts", cached: false, findings: [{ kind: "sast", ruleId: "r1", title: "T", message: "", severity: "high", line: 7, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null }] }]);
+    assert.equal(r.c.forFile("a.ts")[0]!.line, 7);
+    assert.equal(r.c.forFile("a.ts")[0]!.register?.id, "f1", "the platform's context follows the finding");
+    assert.equal(r.c.forFile("b.ts", "low").length, 1);
+    r.c.applyPreview([{ path: "a.ts", cached: false, findings: [] }]);
+    assert.deepEqual(r.c.forFile("a.ts"), [], "a clean preview clears the file (CI closes the finding)");
+  });
+  it("marks a file the engine could not read as not checked, until it is checked", async () => {
+    const r = rig(() => okR(data()));
+    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    r.c.markUnread(["a.ts"]);
+    assert.equal(r.c.isUnread("a.ts"), true);
+    r.c.applyPreview([{ path: "a.ts", cached: false, findings: [] }]);
+    assert.equal(r.c.isUnread("a.ts"), false);
+  });
+  it("moves findings with the edits to the file", async () => {
+    const r = rig(() => okR(data()));
+    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    r.c.applyEdit("a.ts", { startLine: 1, startChar: 0, endLine: 1, endChar: 0, text: "x\ny\n" });
+    assert.equal(r.c.forFile("a.ts")[0]!.line, 5);
+    assert.equal(r.c.forFile("b.ts")[0]!.line, 9, "another file is not touched");
+  });
+});
+
+describe("offline, refused, delayed", () => {
+  it("keeps the last findings when Valystrum cannot be reached, says since when, and tries again with a backoff", async () => {
+    let n = 0;
+    const r = rig(() => (++n === 1 ? okR(data()) : n < 4 ? fail("offline") : okR(data([site("a.ts", 3)]))), null, { now: () => 5_000 });
+    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    await r.c.refresh();
+    assert.equal(r.c.state.kind, "offline");
+    assert.equal((r.c.state as { since: number }).since, 5_000);
+    assert.equal(r.c.all().length, 2, "the findings stay");
+    await until(() => r.c.state.kind === "ready");
+    assert.equal(r.c.all().length, 1);
+    assert.equal(r.asked.length, 4);
+  });
+  it("starts from the stored snapshot (without code) when the first read fails, and says since when it was read", async () => {
+    const snap = toSnapshot({ baseUrl: BASE, repo: "acme/web", branch: null, data: data(), now: 1_234 });
+    const r = rig(() => fail("offline"), snap, { maxAttempts: 0 });
+    await r.c.setSource({ candidates: ["acme/web"], branch: null });
+    assert.equal(r.c.state.kind, "offline");
+    assert.equal((r.c.state as { since: number }).since, 1_234);
+    assert.equal(r.c.all().length, 2);
+    assert.equal(r.c.all()[0]!.message, "", "the stored copy holds no message");
+    assert.equal(r.asked[0]!.etag, undefined, "a 304 must never confirm a snapshot without messages");
+  });
+  it("ignores a snapshot of another server or another repository or branch", async () => {
+    for (const snap of [
+      toSnapshot({ baseUrl: "https://other.test", repo: "acme/web", branch: null, data: data(), now: 1 }),
+      toSnapshot({ baseUrl: BASE, repo: "acme/other", branch: null, data: data(), now: 1 }),
+      toSnapshot({ baseUrl: BASE, repo: "acme/web", branch: "dev", data: data(), now: 1 }),
+    ]) {
+      const r = rig(() => fail("offline"), snap, { maxAttempts: 0 });
+      await r.c.setSource({ candidates: ["acme/web"], branch: null });
+      assert.equal(r.c.all().length, 0);
+    }
+  });
+  it("stops retrying after its attempts: no retry storm", async () => {
+    const r = rig(() => fail("unavailable"), null, { maxAttempts: 2 });
+    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    await new Promise((x) => setTimeout(x, 150));
+    assert.equal(r.asked.length, 3);
+    r.c.dispose();
+  });
+  it("a refusal is blocked, with the server's sentence, and is not retried", async () => {
+    const r = rig(() => fail("refused", { message: "The editor extension is switched off for Acme." }));
+    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    assert.equal(r.c.state.kind, "blocked");
+    assert.equal((r.c.state as { failure: Failure }).failure.message, "The editor extension is switched off for Acme.");
+    await new Promise((x) => setTimeout(x, 50));
+    assert.equal(r.asked.length, 1);
+  });
+  it("saves a snapshot of every full read", async () => {
+    const r = rig(() => okR(data()));
+    await r.c.setSource({ candidates: ["a/b"], branch: "main" });
+    assert.equal(r.saved.length, 1);
+    assert.equal(r.saved[0]!.repo, "a/b");
+    assert.ok(!JSON.stringify(r.saved[0]).includes('"message":"M"'));
+  });
+  it("forgets everything on reset (signed out)", async () => {
+    const r = rig(() => okR(data()));
+    await r.c.setSource({ candidates: ["a/b"], branch: "main" });
+    r.c.reset();
+    assert.deepEqual(r.c.all(), []);
+    assert.equal(r.c.name, null);
+  });
+});

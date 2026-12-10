@@ -1,0 +1,206 @@
+/**
+ * One repository's findings in the editor: which Valystrum repository the workspace is, the findings read from it, the
+ * previews of saved files that replace them, the ETag poll, and what is shown when Valystrum cannot be reached.
+ *
+ * It owns no editor object: the editor layer asks it for what to show and tells it what happened.
+ */
+import type { ApiResult, Failure } from "./api.ts";
+import { backoffDelay } from "./backoff.ts";
+import type { IdeFindings, IdeScan } from "./contract.ts";
+import { toSnapshot, type Snapshot } from "./cache.ts";
+import {
+  atLeast, ciFindings, previewFindings, shiftFinding, isQuiet, compareSeverity, type Context, type Edit, type Finding, type Severity,
+} from "./model.ts";
+
+export type RepoState =
+  | { kind: "loading" }
+  | { kind: "ready" }
+  /** No git remote that reads as a repository address. */
+  | { kind: "no_remote" }
+  /** Valystrum holds no repository under any of the names this remote could go by. */
+  | { kind: "unknown_repository"; tried: string[] }
+  /** Cannot read now: the findings of the last good read (if any) stay, with the time of that read. */
+  | { kind: "offline"; since: number | null; message: string }
+  /** The server refused this editor: sign in, update, or an owner's switch. */
+  | { kind: "blocked"; failure: Failure };
+
+export interface SnapshotStore {
+  load(): Snapshot | null;
+  save(s: Snapshot): void;
+}
+
+export interface RepoSource {
+  /** The names to ask for, most likely first. */
+  candidates: string[];
+  branch: string | null;
+}
+
+export interface RepoControllerDeps {
+  baseUrl: string;
+  findings(repo: string, branch: string | null, etag: string | undefined, signal?: AbortSignal): Promise<ApiResult<IdeFindings>>;
+  store: SnapshotStore;
+  onChange(): void;
+  now?: () => number;
+  backoff?: (attempt: number, retryAfterSec: number) => number;
+  /** Failures in a row before the controller stops retrying on its own (a focus or the poll starts it again). */
+  maxAttempts?: number;
+}
+
+export class RepoController {
+  state: RepoState = { kind: "loading" };
+  /** The repository's name as Valystrum knows it, once found. */
+  name: string | null = null;
+  data: IdeFindings | null = null;
+  /** When the data on screen was read from Valystrum. */
+  readAt: number | null = null;
+  private etag: string | undefined;
+  private source: RepoSource | null = null;
+  private ci: Finding[] = [];
+  private readonly previews = new Map<string, { at: number; findings: Finding[] }>();
+  private readonly unreadFiles = new Set<string>();
+  private inflight: AbortController | null = null;
+  private timer: NodeJS.Timeout | undefined;
+  private attempt = 0;
+  private disposed = false;
+  private readonly d: RepoControllerDeps;
+
+  constructor(d: RepoControllerDeps) { this.d = d; }
+
+  private now() { return (this.d.now ?? Date.now)(); }
+
+  get context(): Context | null { return this.data ? { asset: this.data.asset, controls: this.data.controls } : null; }
+
+  /** Where a scan's files belong. Null until the repository is known. */
+  get target(): { repo: string; branch: string | null } | null {
+    return this.name ? { repo: this.name, branch: this.source?.branch ?? null } : null;
+  }
+
+  /** The workspace's repository or branch changed (or this is the first time). Reads at once. */
+  async setSource(src: RepoSource | null): Promise<void> {
+    const same = this.source && src && this.source.branch === src.branch && this.source.candidates.join("\n") === src.candidates.join("\n");
+    this.source = src;
+    if (same) return;
+    this.name = null; this.etag = undefined; this.previews.clear(); this.unreadFiles.clear();
+    if (!src) { this.state = { kind: "no_remote" }; this.data = null; this.ci = []; this.d.onChange(); return; }
+    const snap = this.d.store.load();
+    if (snap && snap.baseUrl === this.d.baseUrl && src.candidates.includes(snap.repo) && snap.branch === src.branch) {
+      this.useData(snap.data, snap.savedAt);
+      this.name = snap.repo;
+    } else { this.data = null; this.ci = []; this.readAt = null; }
+    this.state = this.data ? { kind: "offline", since: this.readAt, message: "Reading from Valystrum." } : { kind: "loading" };
+    this.d.onChange();
+    await this.refresh();
+  }
+
+  /** Read the findings now (a focus, a push, the poll, the command). An unchanged answer costs a 304. */
+  async refresh(): Promise<void> {
+    if (this.disposed || !this.source) return;
+    this.inflight?.abort();
+    const ac = new AbortController();
+    this.inflight = ac;
+    clearTimeout(this.timer);
+    const names = this.name ? [this.name] : this.source.candidates;
+    let last: Failure | null = null;
+    const tried: string[] = [];
+    for (const n of names) {
+      tried.push(n);
+      const r = await this.d.findings(n, this.source.branch, this.name ? this.etag : undefined, ac.signal);
+      if (this.disposed || ac.signal.aborted) return;
+      if (r.ok) {
+        this.name = n; this.attempt = 0;
+        if ("notModified" in r) { this.readAt = this.now(); this.state = { kind: "ready" }; this.d.onChange(); return; }
+        this.etag = r.etag;
+        this.useData(r.data, this.now());
+        this.d.store.save(toSnapshot({ baseUrl: this.d.baseUrl, repo: n, branch: this.source.branch, data: r.data, now: this.now() }));
+        this.state = { kind: "ready" };
+        this.d.onChange();
+        return;
+      }
+      last = r.failure;
+      if (r.failure.kind !== "unknown_repository") break;
+    }
+    if (this.inflight === ac) this.inflight = null;
+    this.failed(last!, tried);
+  }
+
+  private failed(f: Failure, tried: string[]): void {
+    if (f.kind === "cancelled") return;
+    if (f.kind === "unknown_repository") {
+      this.state = { kind: "unknown_repository", tried }; this.data = null; this.ci = []; this.name = null; this.d.onChange(); return;
+    }
+    if (f.kind === "offline" || f.kind === "timeout" || f.kind === "unavailable" || f.kind === "rate_limited") {
+      this.state = { kind: "offline", since: this.readAt, message: f.message };
+      this.d.onChange();
+      if (this.attempt < (this.d.maxAttempts ?? 6)) {
+        const ms = (this.d.backoff ?? ((a, s) => backoffDelay(a, s)))(this.attempt++, f.retryAfterSec ?? 0);
+        this.timer = setTimeout(() => { void this.refresh(); }, ms);
+        this.timer.unref?.();
+      }
+      return;
+    }
+    // signed_out, update_required, refused, door_closed, invalid: what is on screen stays, the sentence says why.
+    this.state = { kind: "blocked", failure: f };
+    this.d.onChange();
+  }
+
+  private useData(data: IdeFindings, at: number) {
+    this.data = data; this.readAt = at;
+    this.ci = ciFindings(data);
+  }
+
+  // ── What the editor shows ──────────────────────────────────────────────────
+
+  /** The findings of one file (repository-relative path): its preview when it has one, else the last CI scan's. */
+  forFile(path: string, min: Severity = "low", includeQuiet = false): Finding[] {
+    const p = this.previews.get(path);
+    const list = p ? p.findings : this.ci.filter((f) => f.file === path);
+    return list.filter((f) => atLeast(f.severity, min) && (includeQuiet || !isQuiet(f)));
+  }
+
+  /** Every file that has something to show. */
+  files(min: Severity = "low"): string[] {
+    const out = new Set<string>(this.ci.filter((f) => atLeast(f.severity, min) && !isQuiet(f)).map((f) => f.file));
+    for (const [path, p] of this.previews) { if (p.findings.some((f) => atLeast(f.severity, min) && !isQuiet(f))) out.add(path); else out.delete(path); }
+    return [...out].sort();
+  }
+
+  /** All shown findings, worst first, for the side panel. */
+  all(min: Severity = "low", includeQuiet = false): Finding[] {
+    const paths = new Set<string>([...this.ci.map((f) => f.file), ...this.previews.keys()]);
+    return [...paths].flatMap((p) => this.forFile(p, min, includeQuiet)).sort((a, b) => compareSeverity(a.severity, b.severity) || a.file.localeCompare(b.file) || a.line - b.line);
+  }
+
+  isUnread(path: string) { return this.unreadFiles.has(path); }
+
+  /** Preview results: they replace the CI findings of those files, matched by rule so the platform's context stays. */
+  applyPreview(files: Array<{ path: string; cached: boolean; findings: IdeScan["files"][number]["findings"] }>): void {
+    const at = this.now();
+    const ciCommit = this.data?.scan?.commitSha ?? null;
+    for (const f of files) {
+      this.unreadFiles.delete(f.path);
+      this.previews.set(f.path, { at, findings: previewFindings({ path: f.path, findings: f.findings }, at, f.cached, this.ci, ciCommit) });
+    }
+    this.d.onChange();
+  }
+
+  markUnread(paths: string[]): void { for (const p of paths) this.unreadFiles.add(p); this.d.onChange(); }
+
+  /** The file was edited (not saved): lines move with the edit, and an edited line is marked as a guess. */
+  applyEdit(path: string, e: Edit): void {
+    const move = (f: Finding) => (f.file === path ? shiftFinding(f, e) : f);
+    this.ci = this.ci.map(move);
+    const p = this.previews.get(path);
+    if (p) p.findings = p.findings.map(move);
+    this.d.onChange();
+  }
+
+  /** Forget everything (signed out). The stored snapshot is the caller's to delete. */
+  reset(): void {
+    this.inflight?.abort(); clearTimeout(this.timer);
+    this.data = null; this.ci = []; this.name = null; this.etag = undefined; this.readAt = null; this.previews.clear(); this.unreadFiles.clear(); this.source = null; this.attempt = 0;
+    this.state = { kind: "loading" };
+    this.d.onChange();
+  }
+
+  dispose(): void { this.disposed = true; this.inflight?.abort(); clearTimeout(this.timer); }
+}
