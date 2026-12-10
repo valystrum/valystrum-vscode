@@ -1,0 +1,182 @@
+import { strict as assert } from "node:assert";
+import { describe, it } from "node:test";
+import type { IdeFindings, IdePreviewFinding } from "../../src/core/contract.ts";
+import {
+  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, hoverModel, isQuiet, levelOf, normaliseSeverity, previewFindings, shiftFinding, since,
+  type Finding,
+} from "../../src/core/model.ts";
+import { readSnapshot, redactForStorage, toSnapshot } from "../../src/core/cache.ts";
+
+const row = (over = {}) => ({ id: "f1", number: 12, status: "open", reason: "", reviewAt: null, deadline: "2026-12-17T00:00:00Z", overdue: false, url: "https://app.example.test/f/f1", ...over });
+const data = (over: Partial<IdeFindings> = {}): IdeFindings => ({
+  repository: { id: "r", provider: "github", fullName: "acme/web", defaultBranch: "main" },
+  scan: { id: "s", branch: "main", commitSha: "abc1234def5678", scannedAt: "2026-12-10T10:00:00Z", passed: false, url: "https://app.example.test/s" },
+  otherBranch: false,
+  asset: { id: "a", name: "web-prod", internetFacing: true, businessImpact: "high", attackPaths: 3, topAttackPath: { id: "p", name: "internet to db" } },
+  controls: [{ code: "A.8.28", title: "Secure coding", framework: "ISO 27001" }],
+  findings: [{ kind: "sast", ruleId: "js.sqli", title: "SQL injection", message: "String built from `req.body.name`", severity: "HIGH", file: "src/a.ts", line: 10, endLine: 10, column: 3, endColumn: 20, cwe: "CWE-89", fix: "Use a parameterised query", suppressed: false, finding: row() }],
+  secrets: [{ type: "aws_key", severity: "critical", file: "src/b.ts", line: 4, fixture: false, finding: null }],
+  packages: [], more: { findings: 0, secrets: 0, packages: 0 },
+  ...over,
+});
+
+describe("severity", () => {
+  it("maps critical and high to errors, medium to warnings, low to information", () => {
+    assert.deepEqual((["critical", "high", "medium", "low"] as const).map(levelOf), ["error", "error", "warning", "information"]);
+  });
+  it("reads any case, and shows a word it does not know as low rather than hiding or raising it", () => {
+    assert.equal(normaliseSeverity("HIGH"), "high");
+    assert.equal(normaliseSeverity(" Critical "), "critical");
+    assert.equal(normaliseSeverity("info"), "low");
+    assert.equal(normaliseSeverity(""), "low");
+  });
+  it("filters by the lowest severity shown", () => {
+    assert.ok(atLeast("high", "medium"));
+    assert.ok(atLeast("medium", "medium"));
+    assert.ok(!atLeast("low", "medium"));
+    assert.ok(atLeast("low", "low"));
+  });
+});
+
+describe("findings from the last CI scan", () => {
+  const f = ciFindings(data());
+  it("carry where they come from", () => {
+    assert.equal(describeProvenance(f[0]!.provenance), "last CI scan, commit abc1234");
+    assert.match(describeProvenance(ciFindings(data({ otherBranch: true }))[0]!.provenance), /default branch.*no scan yet/);
+  });
+  it("include secrets by type and line only, with nothing that could be a value", () => {
+    const s = f.find((x) => x.kind === "secret")!;
+    assert.equal(s.title, "Secret: aws_key");
+    assert.equal(s.line, 4);
+    assert.ok(!/AKIA/.test(JSON.stringify(s)));
+  });
+  it("go quiet when decided in Valystrum (accepted risk, false positive, resolved) or marked suppressed", () => {
+    const quiet = (status: string) => ciFindings(data({ findings: [{ ...data().findings[0]!, finding: row({ status }) }] }))[0]!;
+    assert.ok(isQuiet(quiet("accepted_risk")));
+    assert.ok(isQuiet(quiet("false_positive")));
+    assert.ok(isQuiet(quiet("resolved")));
+    assert.ok(!isQuiet(quiet("open")));
+    assert.ok(isQuiet({ ...quiet("open"), suppressed: true }));
+  });
+  it("start at line 1 at the lowest", () => {
+    assert.equal(ciFindings(data({ findings: [{ ...data().findings[0]!, line: 0 }] }))[0]!.line, 1);
+  });
+});
+
+describe("re-anchoring by a preview scan", () => {
+  const ci = ciFindings(data());
+  const p = (over: Partial<IdePreviewFinding> = {}): IdePreviewFinding => ({ kind: "sast", ruleId: "js.sqli", title: "SQL injection", message: "", severity: "high", line: 14, endLine: 14, column: 1, endColumn: 9, cwe: "CWE-89", fix: "", suppressed: false, finding: null, ...over });
+
+  it("moves a finding to where the saved file has it now and keeps the register's context", () => {
+    const [m] = previewFindings({ path: "src/a.ts", findings: [p()] }, 1000, false, ci, "abc1234def5678");
+    assert.equal(m!.line, 14);
+    assert.equal(m!.register?.deadline, "2026-12-17T00:00:00Z");
+    assert.equal(m!.register?.number, 12);
+    assert.match(describeProvenance(m!.provenance), /saved file, CI scan commit abc1234/);
+  });
+  it("matches the nearest of two findings of one rule, each CI row once", () => {
+    const two = [...ci, { ...ci[0]!, key: "x", line: 40, register: { ...ci[0]!.register!, id: "f2", number: 13 } }];
+    const out = previewFindings({ path: "src/a.ts", findings: [p({ line: 41 }), p({ line: 11 })] }, 1, false, two, null);
+    assert.equal(out[0]!.register?.number, 13);
+    assert.equal(out[1]!.register?.number, 12);
+  });
+  it("a finding CI does not know has the register row the preview gave, or none", () => {
+    const [a] = previewFindings({ path: "src/other.ts", findings: [p({ finding: { id: "z", number: 5, status: "accepted_risk", url: "u" } })] }, 1, true, ci, null);
+    assert.equal(a!.register?.status, "accepted_risk");
+    assert.ok(isQuiet(a!));
+    const [b] = previewFindings({ path: "src/other.ts", findings: [p()] }, 1, true, ci, null);
+    assert.equal(b!.register, null);
+  });
+});
+
+describe("a finding follows the file's edits", () => {
+  const base = ciFindings(data())[0]!; // line 10
+  const edit = (startLine: number, startChar: number, endLine: number, endChar: number, text: string) => ({ startLine, startChar, endLine, endChar, text });
+  it("moves down when lines are added above it, and up when removed", () => {
+    assert.equal(shiftFinding(base, edit(2, 0, 2, 0, "a\nb\n")).line, 12);
+    assert.equal(shiftFinding(base, edit(2, 0, 5, 0, "")).line, 7);
+  });
+  it("stays when the edit is below it", () => {
+    assert.equal(shiftFinding(base, edit(20, 0, 20, 0, "x\n")).line, 10);
+  });
+  it("is marked as moved when its own line is edited", () => {
+    const e = shiftFinding(base, edit(10, 5, 10, 5, "x"));
+    assert.equal(e.line, 10);
+    assert.equal(e.moved, true);
+  });
+  it("is moved, not edited, when a whole line is inserted in front of it", () => {
+    const e = shiftFinding(base, edit(10, 0, 10, 0, "new line\n"));
+    assert.equal(e.line, 11);
+    assert.equal(e.moved, false);
+  });
+  it("moves its end line with it", () => {
+    assert.equal(shiftFinding({ ...base, endLine: 12 }, edit(1, 0, 1, 0, "\n\n")).endLine, 14);
+  });
+});
+
+describe("the hover", () => {
+  const f = ciFindings(data())[0]!;
+  const ctx = { asset: data().asset, controls: data().controls };
+  const now = Date.parse("2026-12-11T12:00:00Z");
+  it("says what the platform knows: asset, exposure, attack paths, control, deadline, status and the link", () => {
+    const h = hoverModel(f, ctx, now);
+    assert.equal(h.title, "SQL injection");
+    assert.equal(h.origin, "last CI scan, commit abc1234");
+    assert.deepEqual(h.context, [
+      "Asset: web-prod", "Faces the internet", "On 3 attack paths (most likely: internet to db)", "Business impact: high",
+      "Control: A.8.28 (ISO 27001)", "Due in 6 days", "Status: open",
+    ]);
+    assert.equal(h.link, "https://app.example.test/f/f1");
+    assert.equal(h.linkLabel, "Open in Valystrum");
+    assert.equal(h.fix, "Use a parameterised query");
+    assert.equal(h.cwe, "CWE-89");
+  });
+  it("says overdue, and an accepted risk with its date and reason, quietly", () => {
+    assert.equal(describeDeadline("2026-12-09T12:00:00Z", now), "2 days overdue");
+    assert.equal(describeDeadline("2026-12-11T12:00:00Z", now), "due today");
+    assert.equal(describeDeadline("nope", now), null);
+    const r = row({ status: "accepted_risk", reason: "Behind the WAF", reviewAt: "2027-03-01T00:00:00Z" });
+    assert.equal(describeStatus(r), "accepted risk until 1 March 2027: Behind the WAF");
+    const h = hoverModel({ ...f, register: r }, null, now);
+    assert.ok(!h.context.some((l) => l.startsWith("Due")), "an accepted risk has no deadline to show");
+    assert.ok(h.context.includes("Status: accepted risk until 1 March 2027: Behind the WAF"));
+  });
+  it("works without context (no asset known) and without a register row", () => {
+    const h = hoverModel({ ...f, register: null }, { asset: null, controls: [] }, now);
+    assert.deepEqual(h.context, []);
+    assert.equal(h.link, null);
+  });
+  it("says how long ago", () => {
+    const n = 10_000_000_000;
+    assert.equal(since(n - 20_000, n), "less than a minute ago");
+    assert.equal(since(n - 5 * 60_000, n), "5 minutes ago");
+    assert.equal(since(n - 3 * 3_600_000, n), "3 hours ago");
+    assert.equal(since(n - 4 * 86_400_000, n), "4 days ago");
+  });
+});
+
+describe("the offline cache", () => {
+  const d = data();
+  it("keeps no code: no message and no fix hint of a finding is stored", () => {
+    const s = toSnapshot({ baseUrl: "https://x.test", repo: "acme/web", branch: "main", data: d, now: 5 });
+    const text = JSON.stringify(s);
+    assert.ok(!text.includes("req.body.name"), "the message quoted code");
+    assert.ok(!text.includes("parameterised query"));
+    assert.equal(s.savedAt, 5);
+    assert.equal(s.data.findings[0]!.ruleId, "js.sqli");
+    assert.equal(s.data.findings[0]!.file, "src/a.ts");
+    assert.equal(s.data.findings[0]!.line, 10);
+  });
+  it("reads back what it stored, and nothing else", () => {
+    const stored = JSON.parse(JSON.stringify(toSnapshot({ baseUrl: "https://x.test", repo: "acme/web", branch: null, data: d, now: 5 })));
+    assert.equal(readSnapshot(stored)?.repo, "acme/web");
+    assert.equal(readSnapshot(stored)?.branch, null);
+    for (const bad of [null, 1, "x", {}, { ...stored, v: 2 }, { ...stored, data: { nope: 1 } }, { ...stored, savedAt: "x" }, { ...stored, branch: 3 }]) assert.equal(readSnapshot(bad), null);
+  });
+  it("is bounded", () => {
+    const many = data({ findings: Array.from({ length: 5000 }, (_, i) => ({ ...d.findings[0]!, line: i + 1 })) });
+    assert.equal(redactForStorage(many).findings.length, 1500);
+  });
+});
+
+export type { Finding };

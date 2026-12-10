@@ -40,8 +40,9 @@ export function nullable<T>(inner: V<T>): V<T | null> {
   return f;
 }
 
-export function optional<T>(inner: V<T>): V<T | undefined> {
-  const f: V<T | undefined> = (v, p) => (v === undefined ? undefined : inner(v, p));
+export function optional<T>(inner: V<T>): V<T | undefined> & { optionalKey: true } {
+  const f = ((v: unknown, p: string) => (v === undefined ? undefined : inner(v, p))) as V<T | undefined> & { optionalKey: true };
+  f.optionalKey = true;
   f.meta = { inner };
   return f;
 }
@@ -62,14 +63,17 @@ export function oneOf<const T extends readonly string[]>(...values: T): V<T[numb
   };
 }
 
-export function obj<S extends Record<string, V<unknown>>>(shape: S): V<{ [K in keyof S]: Infer<S[K]> }> {
-  const f: V<{ [K in keyof S]: Infer<S[K]> }> = (v, p) => {
+type OptionalKeys<S> = { [K in keyof S]: S[K] extends { optionalKey: true } ? K : never }[keyof S];
+type Shape<S> = { [K in Exclude<keyof S, OptionalKeys<S>>]: Infer<S[K]> } & { [K in OptionalKeys<S>]?: Infer<S[K]> };
+
+export function obj<S extends Record<string, V<unknown>>>(shape: S): V<Shape<S>> {
+  const f: V<Shape<S>> = (v, p) => {
     if (typeof v !== "object" || v === null || Array.isArray(v)) throw new ShapeError(p, "an object");
     const out: Record<string, unknown> = {};
     for (const [k, check] of Object.entries(shape)) {
       out[k] = check((v as Record<string, unknown>)[k], p ? `${p}.${k}` : k);
     }
-    return out as { [K in keyof S]: Infer<S[K]> };
+    return out as Shape<S>;
   };
   f.meta = { keys: shape };
   return f;

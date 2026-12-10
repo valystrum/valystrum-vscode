@@ -1,0 +1,102 @@
+import { strict as assert } from "node:assert";
+import { describe, it } from "node:test";
+import { SessionManager, type StoredSession } from "../../src/core/session.ts";
+import { mockHttp, reply } from "./helpers.ts";
+
+const BASE = "https://app.example.test";
+const session = (over: Partial<StoredSession["tokens"]> = {}): StoredSession => ({ baseUrl: BASE, clientId: "c", signedInAt: 0, tokens: { accessToken: "vsi_1", refreshToken: "vsir_1", accessExpiresAt: 1_000_000, ...over } });
+const rotated = (n: number) => reply(200, { access_token: `vsi_${n}`, refresh_token: `vsir_${n}`, expires_in: 900 });
+
+function make(initial: StoredSession | null, handler: Parameters<typeof mockHttp>[0], now = () => 0) {
+  let stored = initial;
+  const events: string[] = [];
+  const lockWaiters: Array<() => void> = [];
+  let locked = false;
+  const http = mockHttp(handler);
+  const sm = new SessionManager({
+    http, now,
+    store: { read: async () => stored, write: async (s) => { stored = s; }, clear: async () => { stored = null; } },
+    // a real mutex, standing in for the file lock the editor layer uses across windows
+    lock: { run: async (fn) => { while (locked) await new Promise<void>((r) => lockWaiters.push(r)); locked = true; try { return await fn(); } finally { locked = false; lockWaiters.shift()?.(); } } },
+    onSignedOut: (why) => events.push(why),
+  });
+  return { sm, http, events, get stored() { return stored; }, set stored(v) { stored = v; } };
+}
+
+describe("the session", () => {
+  it("hands out the stored token while it has more than a minute left, without any request", async () => {
+    const t = make(session({ accessExpiresAt: 500_000 }), () => rotated(2), () => 0);
+    assert.deepEqual(await t.sm.token(), { ok: true, token: "vsi_1" });
+    assert.equal(t.http.calls.length, 0);
+  });
+
+  it("renews a token that is about to end and stores the rotated pair", async () => {
+    const t = make(session({ accessExpiresAt: 30_000 }), () => rotated(2));
+    assert.deepEqual(await t.sm.token(), { ok: true, token: "vsi_2" });
+    assert.equal(t.stored?.tokens.refreshToken, "vsir_2");
+  });
+
+  it("renews once when many calls ask at once (single flight)", async () => {
+    const t = make(session({ accessExpiresAt: 0 }), () => rotated(2));
+    const answers = await Promise.all([t.sm.token(), t.sm.token(), t.sm.token()]);
+    assert.ok(answers.every((a) => a.ok && a.token === "vsi_2"));
+    assert.equal(t.http.calls.length, 1);
+  });
+
+  it("does not use a refresh token twice when another window renewed while this one waited for the lock", async () => {
+    const t = make(session({ accessExpiresAt: 0 }), () => rotated(9));
+    // another window rotates the stored session before this one gets the lock
+    const original = t.stored!;
+    t.stored = { ...original, tokens: { accessToken: "vsi_other", refreshToken: "vsir_other", accessExpiresAt: 800_000 } };
+    assert.deepEqual(await t.sm.token("vsi_1"), { ok: true, token: "vsi_other" });
+    assert.equal(t.http.calls.length, 0, "no refresh request: the other window's pair is already live");
+  });
+
+  it("two windows asking at once send one refresh between them", async () => {
+    let n = 1;
+    const shared = { stored: session({ accessExpiresAt: 0 }) as StoredSession | null };
+    const mk = () => new SessionManager({
+      http: mockHttp(() => rotated(++n)),
+      store: { read: async () => shared.stored, write: async (s) => { shared.stored = s; }, clear: async () => { shared.stored = null; } },
+      lock: lockShared,
+    });
+    let held = Promise.resolve();
+    const lockShared = { run: <T>(fn: () => Promise<T>): Promise<T> => { const run = held.then(fn); held = run.then(() => undefined, () => undefined); return run; } };
+    const a = mk(), b = mk();
+    const [x, y] = await Promise.all([a.token(), b.token()]);
+    assert.ok(x.ok && y.ok && x.token === y.token);
+    assert.equal(n, 2, "one rotation only");
+  });
+
+  it("signs out when the grant has ended, and says so once", async () => {
+    const t = make(session({ accessExpiresAt: 0 }), () => reply(400, { error: "invalid_grant" }));
+    assert.deepEqual(await t.sm.token(), { ok: false, reason: "signed_out" });
+    assert.equal(t.stored, null);
+    assert.deepEqual(t.events, ["ended"]);
+  });
+
+  it("adopts the other window's session when its own refresh token was already rotated away", async () => {
+    const t = make(session({ accessExpiresAt: 0 }), () => { t.stored = session({ accessToken: "vsi_win2", refreshToken: "vsir_win2", accessExpiresAt: 900_000 }); return reply(400, { error: "invalid_grant" }); });
+    assert.deepEqual(await t.sm.token(), { ok: true, token: "vsi_win2" });
+    assert.deepEqual(t.events, []);
+  });
+
+  it("an unknown client registration is a sign-out the editor can answer by registering again", async () => {
+    const t = make(session({ accessExpiresAt: 0 }), () => reply(401, { error: "invalid_client" }));
+    assert.deepEqual(await t.sm.token(), { ok: false, reason: "signed_out" });
+    assert.deepEqual(t.events, ["unregistered"]);
+  });
+
+  it("keeps the session when Valystrum cannot be reached or asks to wait", async () => {
+    const down = make(session({ accessExpiresAt: 0 }), () => { throw new Error("x"); });
+    assert.deepEqual(await down.sm.token(), { ok: false, reason: "unreachable" });
+    assert.ok(down.stored);
+    const busy = make(session({ accessExpiresAt: 0 }), () => reply(429, {}, { "retry-after": "12" }));
+    assert.deepEqual(await busy.sm.token(), { ok: false, reason: "rate_limited", retryAfterSec: 12 });
+    assert.ok(busy.stored);
+  });
+
+  it("is signed out when nothing is stored", async () => {
+    assert.deepEqual(await make(null, () => rotated(2)).sm.token(), { ok: false, reason: "signed_out" });
+  });
+});

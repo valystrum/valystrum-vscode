@@ -1,0 +1,101 @@
+import { strict as assert } from "node:assert";
+import { describe, it } from "node:test";
+import { distinct, isManifest, packageKey, readPackages } from "../../src/core/packages.ts";
+
+const read = (file: string, text: string) => readPackages(file, text).map((p) => `${p.ecosystem}:${p.name}@${p.version}#${p.line}`);
+
+describe("package.json", () => {
+  it("reads exact versions in every dependency section and skips ranges, tags and links", () => {
+    const text = `{
+  "name": "x",
+  "dependencies": {
+    "lodash": "4.17.20",
+    "express": "^4.18.0",
+    "left-pad": "latest",
+    "local": "file:../local"
+  },
+  "devDependencies": {
+    "@types/node": "22.1.0"
+  },
+  "scripts": { "build": "1.0.0" }
+}`;
+    assert.deepEqual(read("package.json", text), ["npm:lodash@4.17.20#3", "npm:@types/node@22.1.0#9"]);
+  });
+  it("underlines the package's name on its own line", () => {
+    const [p] = readPackages("package.json", '{\n  "dependencies": {\n    "lodash": "4.17.20"\n  }\n}');
+    assert.deepEqual([p!.line, p!.start, p!.end], [2, 4, 12]);
+  });
+});
+
+describe("lock files", () => {
+  it("package-lock.json version 3 (flat, nested, scoped)", () => {
+    const text = `{
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "x", "version": "1.0.0" },
+    "node_modules/lodash": {
+      "version": "4.17.20",
+      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.20.tgz"
+    },
+    "node_modules/a/node_modules/@scope/b": {
+      "version": "2.0.0"
+    }
+  }
+}`;
+    assert.deepEqual(read("package-lock.json", text), ["npm:lodash@4.17.20#4", "npm:@scope/b@2.0.0#8"]);
+  });
+  it("package-lock.json version 1 (nested dependencies)", () => {
+    const text = `{
+  "lockfileVersion": 1,
+  "dependencies": {
+    "lodash": {
+      "version": "4.17.20",
+      "requires": { "x": "1.0.0" }
+    }
+  }
+}`;
+    assert.deepEqual(read("package-lock.json", text), ["npm:lodash@4.17.20#3"]);
+  });
+  it("yarn.lock, classic and berry", () => {
+    assert.deepEqual(read("yarn.lock", '# yarn lockfile v1\n\n"@scope/b@^1.0.0", "@scope/b@^1.2.0":\n  version "1.2.3"\n  resolved "x"\n\nlodash@^4.17.0:\n  version "4.17.20"\n'), ["npm:@scope/b@1.2.3#2", "npm:lodash@4.17.20#6"]);
+    assert.deepEqual(read("yarn.lock", '__metadata:\n  version: 6\n\n"lodash@npm:^4.17.0":\n  version: 4.17.20\n  resolution: "lodash@npm:4.17.20"\n'), ["npm:lodash@4.17.20#3"]);
+  });
+  it("pnpm-lock.yaml", () => {
+    const text = "lockfileVersion: '9.0'\n\npackages:\n\n  lodash@4.17.20:\n    resolution: {integrity: x}\n\n  '@scope/b@2.0.0':\n    resolution: {}\n\nsnapshots:\n\n  react-dom@18.2.0(react@18.2.0):\n    dependencies: {}\n";
+    assert.deepEqual(read("pnpm-lock.yaml", text), ["npm:lodash@4.17.20#4", "npm:@scope/b@2.0.0#7", "npm:react-dom@18.2.0#12"]);
+  });
+  it("requirements.txt: pinned versions only", () => {
+    assert.deepEqual(read("requirements.txt", "# c\nDjango==3.2.1\nrequests[security]==2.25.0 ; python_version>'3'\nflask>=2.0\n-r other.txt\npyyaml===5.4 \\\n  --hash=sha256:abc\n"), ["PyPI:Django@3.2.1#1", "PyPI:requests@2.25.0#2", "PyPI:pyyaml@5.4#5"]);
+    assert.ok(isManifest("dev/requirements-dev.txt"));
+  });
+  it("poetry.lock and Cargo.lock", () => {
+    assert.deepEqual(read("poetry.lock", '[[package]]\nname = "django"\nversion = "3.2.1"\ndescription = "x"\n\n[[package]]\nname = "flask"\nversion = "2.0.0"\n'), ["PyPI:django@3.2.1#1", "PyPI:flask@2.0.0#6"]);
+    assert.deepEqual(read("Cargo.lock", '[[package]]\nname = "regex"\nversion = "1.5.0"\nsource = "registry"\n'), ["crates.io:regex@1.5.0#1"]);
+  });
+  it("go.mod, in a block and on one line, without the v", () => {
+    assert.deepEqual(read("go.mod", "module x\n\ngo 1.22\n\nrequire (\n\tgithub.com/a/b v1.2.3\n\tgolang.org/x/net v0.1.0 // indirect\n)\n\nrequire github.com/c/d v2.0.0+incompatible\n"), ["Go:github.com/a/b@1.2.3#5", "Go:golang.org/x/net@0.1.0#6", "Go:github.com/c/d@2.0.0+incompatible#9"]);
+  });
+  it("Gemfile.lock and composer.lock", () => {
+    assert.deepEqual(read("Gemfile.lock", "GEM\n  remote: https://rubygems.org/\n  specs:\n    rails (6.0.3)\n      actionpack (= 6.0.3)\n    rack (2.2.3)\n\nPLATFORMS\n  ruby\n"), ["RubyGems:rails@6.0.3#3", "RubyGems:rack@2.2.3#5"]);
+    assert.deepEqual(read("composer.lock", '{\n"packages": [\n  {\n    "name": "monolog/monolog",\n    "version": "v2.0.0",\n    "type": "library"\n  }\n]\n}'), ["Packagist:monolog/monolog@2.0.0#3"]);
+  });
+  it("pom.xml (literal versions only) and csproj", () => {
+    const pom = "<dependencies>\n<dependency>\n  <groupId>org.apache.logging.log4j</groupId>\n  <artifactId>log4j-core</artifactId>\n  <version>2.14.1</version>\n</dependency>\n<dependency>\n  <groupId>g</groupId>\n  <artifactId>a</artifactId>\n  <version>${v}</version>\n</dependency>\n</dependencies>";
+    assert.deepEqual(read("pom.xml", pom), ["Maven:org.apache.logging.log4j:log4j-core@2.14.1#3"]);
+    assert.deepEqual(read("App.csproj", '<Project>\n  <ItemGroup>\n    <PackageReference Include="Newtonsoft.Json" Version="12.0.1" />\n    <PackageReference Include="X" Version="$(V)" />\n  </ItemGroup>\n</Project>'), ["NuGet:Newtonsoft.Json@12.0.1#2"]);
+  });
+  it("is empty for a file that is not a manifest, or has none of them", () => {
+    assert.deepEqual(readPackages("README.md", "lodash==1.0.0"), []);
+    assert.deepEqual(readPackages("package.json", "{ not json"), []);
+    assert.equal(isManifest("src/a.ts"), false);
+  });
+});
+
+describe("the request", () => {
+  it("asks once for a package that appears many times, with names and versions only", () => {
+    const refs = readPackages("requirements.txt", "a==1.0\nA==1.0\na==1.0\nb==2.0\n");
+    assert.equal(distinct(refs).length, 3);
+    assert.deepEqual(Object.keys(distinct(refs)[0]!).sort(), ["ecosystem", "name", "version"]);
+    assert.equal(packageKey({ ecosystem: "npm", name: "Lodash", version: "v4.17.20" }), packageKey({ ecosystem: "npm", name: "lodash", version: "4.17.20" }));
+  });
+});

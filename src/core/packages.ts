@@ -1,0 +1,213 @@
+/**
+ * Packages in a manifest or lock file, found by reading the text (no package manager is run, no workspace code
+ * executed: plan X5). Each reference carries the line it is on so the editor can underline it. Only names and versions
+ * go to Valystrum, never the file.
+ *
+ * A manifest range (`^1.2.0`) is not a version, so a range is skipped: the lock file has the exact one.
+ */
+export interface PackageRef {
+  ecosystem: string;
+  name: string;
+  version: string;
+  /** 0-based line, and the characters to underline on it. */
+  line: number;
+  start: number;
+  end: number;
+}
+
+type Parser = (lines: string[]) => PackageRef[];
+
+const EXACT = /^v?\d+(\.\d+){0,3}([-+.][0-9A-Za-z.+~-]*)?$/;
+const at = (line: number, text: string, needle: string, ecosystem: string, name: string, version: string): PackageRef => {
+  const i = text.indexOf(needle);
+  return { ecosystem, name, version, line, start: i < 0 ? 0 : i, end: i < 0 ? text.length : i + needle.length };
+};
+
+/** JSON files by lines: a key line, then a version within a few lines. Keeps the key's line. */
+function jsonBlocks(lines: string[], ecosystem: string, key: RegExp, nameOf: (k: string) => string | null, versionRe: RegExp, versionOf: (v: string) => string | null = (v) => v): PackageRef[] {
+  const out: PackageRef[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = key.exec(lines[i]!);
+    if (!m) continue;
+    const name = nameOf(m[1]!);
+    if (!name) continue;
+    for (let j = i + 1; j < Math.min(lines.length, i + 8); j++) {
+      const v = versionRe.exec(lines[j]!);
+      if (v) { const version = versionOf(v[1]!); if (version) out.push(at(i, lines[i]!, `"${m[1]}"`, ecosystem, name, version)); break; }
+      if (/^\s*\}/.test(lines[j]!)) break;
+    }
+  }
+  return out;
+}
+
+const packageJson: Parser = (lines) => {
+  const out: PackageRef[] = [];
+  let inDeps = false;
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i]!;
+    if (/"(dependencies|devDependencies|optionalDependencies|peerDependencies)"\s*:\s*\{/.test(t)) { inDeps = !/\}\s*,?\s*$/.test(t); continue; }
+    if (!inDeps) continue;
+    if (/^\s*\}/.test(t)) { inDeps = false; continue; }
+    const m = /^\s*"([^"]+)"\s*:\s*"([^"]+)"/.exec(t);
+    if (m && /^\d/.test(m[2]!) && EXACT.test(m[2]!)) out.push(at(i, t, `"${m[1]}"`, "npm", m[1]!, m[2]!));
+  }
+  return out;
+};
+
+const LOCK_SECTIONS = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "requires", "engines", "packages", "funding", "bin"]);
+
+const packageLock: Parser = (lines) => {
+  // Lock file version 1 nests packages under "dependencies"; versions 2 and 3 list them flat as "node_modules/<name>".
+  const v1 = lines.slice(0, 12).some((l) => /"lockfileVersion"\s*:\s*1\b/.test(l));
+  return v1
+    ? jsonBlocks(lines, "npm", /^\s{4,}"((?:@[^"/]+\/)?[^"/]+)"\s*:\s*\{/, (k) => (LOCK_SECTIONS.has(k) ? null : k), /^\s*"version"\s*:\s*"(\d[^"]*)"/)
+    : jsonBlocks(lines, "npm", /^\s*"(node_modules\/[^"]+)"\s*:\s*\{/, (k) => k.slice(k.lastIndexOf("node_modules/") + "node_modules/".length) || null, /^\s*"version"\s*:\s*"([^"]+)"/);
+};
+
+const yarnLock: Parser = (lines) => {
+  const out: PackageRef[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const h = lines[i]!;
+    if (!h || h.startsWith(" ") || h.startsWith("#") || !h.endsWith(":")) continue;
+    const first = h.slice(0, -1).split(",")[0]!.trim().replace(/^"|"$/g, "");
+    const cut = first.lastIndexOf("@");
+    const name = cut > 0 ? first.slice(0, cut) : "";
+    if (!name) continue;
+    for (let j = i + 1; j < Math.min(lines.length, i + 6); j++) {
+      const v = /^\s+version:?\s+"?([^"\s]+)"?\s*$/.exec(lines[j]!);
+      if (v) { out.push(at(i, h, name, "npm", name, v[1]!)); break; }
+    }
+  }
+  return out;
+};
+
+const pnpmLock: Parser = (lines) => {
+  const out: PackageRef[] = [];
+  let section = false;
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i]!;
+    if (/^\S/.test(t)) { section = /^(packages|snapshots):/.test(t); continue; }
+    if (!section) continue;
+    const m = /^ {2}'?\/?((?:@[^/@\s']+\/)?[^@\s'/]+)[@/](\d[^():'\s_]*)[^:]*'?:\s*$/.exec(t);
+    if (m) out.push(at(i, t, m[1]!, "npm", m[1]!, m[2]!));
+  }
+  return out;
+};
+
+const requirements: Parser = (lines) => {
+  const out: PackageRef[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?\s*===?\s*([0-9][A-Za-z0-9.+!_-]*)/.exec(lines[i]!);
+    if (m) out.push(at(i, lines[i]!, m[1]!, "PyPI", m[1]!, m[2]!));
+  }
+  return out;
+};
+
+/** poetry.lock, uv.lock and Cargo.lock: [[package]] tables with name and version. */
+const tomlPackages = (ecosystem: string): Parser => (lines) => {
+  const out: PackageRef[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i]!.trim() !== "[[package]]") continue;
+    let name = "", version = "", nameLine = i + 1;
+    for (let j = i + 1; j < Math.min(lines.length, i + 12) && !lines[j]!.startsWith("[["); j++) {
+      const n = /^name\s*=\s*"([^"]+)"/.exec(lines[j]!);
+      const v = /^version\s*=\s*"([^"]+)"/.exec(lines[j]!);
+      if (n) { name = n[1]!; nameLine = j; }
+      if (v) version = v[1]!;
+    }
+    if (name && version) out.push(at(nameLine, lines[nameLine]!, name, ecosystem, name, version));
+  }
+  return out;
+};
+
+const goMod: Parser = (lines) => {
+  const out: PackageRef[] = [];
+  let block = false;
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i]!.replace(/\/\/.*$/, "");
+    if (/^\s*require\s*\(\s*$/.test(t)) { block = true; continue; }
+    if (block && /^\s*\)/.test(t)) { block = false; continue; }
+    const m = (block ? /^\s*(\S+)\s+(v\d\S*)\s*$/ : /^\s*require\s+(\S+)\s+(v\d\S*)\s*$/).exec(t);
+    if (m) out.push(at(i, lines[i]!, m[1]!, "Go", m[1]!, m[2]!.replace(/^v/, "")));
+  }
+  return out;
+};
+
+const gemfileLock: Parser = (lines) => {
+  const out: PackageRef[] = [];
+  let specs = false;
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i]!;
+    if (/^\S/.test(t)) { specs = false; continue; }
+    if (/^\s{2}specs:\s*$/.test(t)) { specs = true; continue; }
+    const m = specs ? /^ {4}([A-Za-z0-9_.-]+) \((\d[^)\s-]*(?:-[^)\s]+)?)\)\s*$/.exec(t) : null;
+    if (m) out.push(at(i, t, m[1]!, "RubyGems", m[1]!, m[2]!));
+  }
+  return out;
+};
+
+const composerLock: Parser = (lines) =>
+  jsonBlocks(lines, "Packagist", /^\s*"name"\s*:\s*"([^"]+\/[^"]+)"/, (k) => k, /^\s*"version"\s*:\s*"v?(\d[^"]*)"/);
+
+const pomXml: Parser = (lines) => {
+  const out: PackageRef[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!/<dependency>/.test(lines[i]!)) continue;
+    let g = "", a = "", v = "", aLine = i;
+    for (let j = i; j < Math.min(lines.length, i + 14) && !/<\/dependency>/.test(lines[j]!); j++) {
+      g = /<groupId>([^<$]+)<\/groupId>/.exec(lines[j]!)?.[1] ?? g;
+      const am = /<artifactId>([^<$]+)<\/artifactId>/.exec(lines[j]!);
+      if (am) { a = am[1]!; aLine = j; }
+      v = /<version>(\d[^<$]*)<\/version>/.exec(lines[j]!)?.[1] ?? v;
+    }
+    if (g && a && v) out.push(at(aLine, lines[aLine]!, a, "Maven", `${g}:${a}`, v));
+  }
+  return out;
+};
+
+const csproj: Parser = (lines) => {
+  const out: PackageRef[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /<PackageReference\s+[^>]*Include="([^"]+)"[^>]*Version="(\d[^"$]*)"/.exec(lines[i]!);
+    if (m) out.push(at(i, lines[i]!, m[1]!, "NuGet", m[1]!, m[2]!));
+  }
+  return out;
+};
+
+/** Which parser reads a file, by its name. null: not a manifest this version understands. */
+export function parserFor(relPath: string): Parser | null {
+  const name = relPath.slice(relPath.lastIndexOf("/") + 1).toLowerCase();
+  if (name === "package.json") return packageJson;
+  if (name === "package-lock.json" || name === "npm-shrinkwrap.json") return packageLock;
+  if (name === "yarn.lock") return yarnLock;
+  if (name === "pnpm-lock.yaml") return pnpmLock;
+  if (/^requirements.*\.txt$/.test(name)) return requirements;
+  if (name === "poetry.lock" || name === "uv.lock") return tomlPackages("PyPI");
+  if (name === "cargo.lock") return tomlPackages("crates.io");
+  if (name === "go.mod") return goMod;
+  if (name === "gemfile.lock") return gemfileLock;
+  if (name === "composer.lock") return composerLock;
+  if (name === "pom.xml") return pomXml;
+  if (name.endsWith(".csproj")) return csproj;
+  return null;
+}
+
+export const isManifest = (relPath: string) => parserFor(relPath) !== null;
+
+/** At most this many packages of one file are checked: 4 requests of 500, inside the person's 10 checks a minute. */
+export const PACKAGES_PER_FILE_MAX = 2000;
+
+export function readPackages(relPath: string, text: string): PackageRef[] {
+  const parser = parserFor(relPath);
+  if (!parser) return [];
+  return parser(text.split(/\r?\n/));
+}
+
+/** Distinct (ecosystem, name, version) triples, for the request: a package that appears in a hundred places is asked once. */
+export function distinct(refs: readonly PackageRef[]): Array<{ ecosystem: string; name: string; version: string }> {
+  const seen = new Map<string, { ecosystem: string; name: string; version: string }>();
+  for (const r of refs) seen.set(`${r.ecosystem}\n${r.name}\n${r.version}`, { ecosystem: r.ecosystem, name: r.name, version: r.version });
+  return [...seen.values()];
+}
+
+export const packageKey = (p: { ecosystem: string; name: string; version: string }) => `${p.ecosystem}\n${p.name.toLowerCase()}\n${p.version.replace(/^v(?=\d)/, "")}`;
