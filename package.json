@@ -1,0 +1,222 @@
+{
+  "name": "valystrum",
+  "displayName": "Valystrum",
+  "description": "See your organisation's Valystrum code findings, vulnerable packages and their context in the editor (beta, not published yet).",
+  "version": "0.1.0",
+  "publisher": "valystrum",
+  "license": "MIT",
+  "private": false,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/valystrum/valystrum-vscode.git"
+  },
+  "bugs": {
+    "url": "https://github.com/valystrum/valystrum-vscode/issues"
+  },
+  "homepage": "https://help.valystrum.io/developers/switch-on-the-editor-extension/",
+  "categories": [
+    "Linters",
+    "Other"
+  ],
+  "keywords": [
+    "security",
+    "sast",
+    "vulnerabilities",
+    "valystrum",
+    "compliance"
+  ],
+  "engines": {
+    "vscode": "^1.101.0",
+    "node": ">=22.18"
+  },
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Valystrum checks the files you save. It does nothing in a workspace you have not trusted."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Valystrum needs a folder on disk with a git repository."
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "valystrum.signIn",
+        "title": "Sign in",
+        "category": "Valystrum"
+      },
+      {
+        "command": "valystrum.signOut",
+        "title": "Sign out",
+        "category": "Valystrum"
+      },
+      {
+        "command": "valystrum.chooseOrganisation",
+        "title": "Choose organisation",
+        "category": "Valystrum"
+      },
+      {
+        "command": "valystrum.scanFile",
+        "title": "Scan this file",
+        "category": "Valystrum"
+      },
+      {
+        "command": "valystrum.scanChanged",
+        "title": "Scan changed files",
+        "category": "Valystrum"
+      },
+      {
+        "command": "valystrum.refresh",
+        "title": "Refresh findings",
+        "category": "Valystrum",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "valystrum.addMcpServer",
+        "title": "Add Valystrum to the editor's AI assistant",
+        "category": "Valystrum"
+      },
+      {
+        "command": "valystrum.openHelp",
+        "title": "Open the help article",
+        "category": "Valystrum"
+      },
+      {
+        "command": "valystrum.openFinding",
+        "title": "Open in Valystrum",
+        "category": "Valystrum"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "valystrum",
+          "title": "Valystrum",
+          "icon": "media/valystrum.svg"
+        }
+      ]
+    },
+    "views": {
+      "valystrum": [
+        {
+          "id": "valystrum.findings",
+          "name": "Findings"
+        },
+        {
+          "id": "valystrum.bom",
+          "name": "Bill of materials",
+          "when": "valystrum.bomAvailable"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "valystrum.findings",
+        "contents": "Valystrum is in beta, and this extension is not published yet.\n[Sign in](command:valystrum.signIn)",
+        "when": "!valystrum.signedIn"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "valystrum.refresh",
+          "when": "view == valystrum.findings && valystrum.signedIn",
+          "group": "navigation"
+        }
+      ]
+    },
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "valystrum.mcp",
+        "label": "Valystrum"
+      }
+    ],
+    "configuration": {
+      "title": "Valystrum",
+      "properties": {
+        "valystrum.serverUrl": {
+          "type": "string",
+          "default": "https://app.valystrum.io",
+          "scope": "application",
+          "markdownDescription": "The address of your Valystrum. Only https is accepted, apart from a loopback address for development. This setting cannot be set by a workspace, so a repository cannot point the extension elsewhere."
+        },
+        "valystrum.organisation": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "markdownDescription": "The short name (slug) of the organisation to sign in to, when you belong to several. Leave empty to use the organisation your browser is signed in to."
+        },
+        "valystrum.scanOnSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Check a file when you save it. The saved file is sent to Valystrum to be checked in memory and is not stored. Nothing is sent until you have signed in."
+        },
+        "valystrum.minimumSeverity": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "default": "low",
+          "markdownDescription": "The lowest severity shown in the editor."
+        },
+        "valystrum.excludedFolders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "node_modules",
+            "dist",
+            "build",
+            "out",
+            "vendor",
+            "coverage",
+            ".git",
+            ".venv",
+            "venv",
+            "target"
+          ],
+          "markdownDescription": "Folder names whose files are never sent to be checked."
+        },
+        "valystrum.checkPackages": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Underline vulnerable packages in manifests and lock files. Only package names and versions are sent."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test:unit": "node --test --test-reporter=spec \"test/unit/*.test.ts\"",
+    "test:host": "node scripts/test-host.mjs",
+    "test": "npm run test:unit && npm run test:host",
+    "package": "npm run build && vsce package --no-dependencies --out dist-vsix/",
+    "package:pre": "npm run build && vsce package --no-dependencies --pre-release --out dist-vsix/",
+    "verify": "npm run typecheck && npm run lint && npm run test:unit && npm run build && npm run test:host && npm run package"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.8",
+    "@types/vscode": "1.101.0",
+    "@vscode/test-electron": "3.1.0",
+    "@vscode/vsce": "4.1.1",
+    "esbuild": "0.28.2",
+    "eslint": "10.16.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.75.0"
+  }
+}
