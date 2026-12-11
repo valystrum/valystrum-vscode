@@ -1,0 +1,88 @@
+import * as vscode from "vscode";
+import { AI_INVENTORY_NOTE, bomOf, describeBomPackage, PACKAGES_NOTE, type BomPackage } from "../core/bom.ts";
+import { plainLabel } from "../core/model.ts";
+import type { Controller, FolderState } from "./controller.ts";
+
+type Node =
+  | { t: "folder"; f: FolderState }
+  | { t: "info"; label: string; description?: string; icon?: string; tooltip?: string }
+  | { t: "group"; label: string; icon: string; count?: number; open: boolean; children: Node[] }
+  | { t: "package"; p: BomPackage };
+
+/**
+ * The bill of materials view: what the last CI scan of the repository says about its packages and the editor's honest
+ * answer about the AI inventory. Read only: no node has a command, and nothing in this view approves, dismisses or changes
+ * a row in Valystrum. Text from the server is plain labels and tooltips, never markup.
+ */
+export class BomTree implements vscode.TreeDataProvider<Node>, vscode.Disposable {
+  private readonly changeEmitter = new vscode.EventEmitter<void>();
+  readonly onDidChangeTreeData = this.changeEmitter.event;
+  private readonly view: vscode.TreeView<Node>;
+  private readonly sub: vscode.Disposable;
+  private readonly c: Controller;
+
+  constructor(c: Controller) {
+    this.c = c;
+    this.view = vscode.window.createTreeView("valystrum.bom", { treeDataProvider: this });
+    this.sub = c.onDidChange.event(() => this.changeEmitter.fire());
+  }
+
+  dispose(): void { this.sub.dispose(); this.view.dispose(); this.changeEmitter.dispose(); }
+
+  getTreeItem(n: Node): vscode.TreeItem {
+    switch (n.t) {
+      case "folder": return new vscode.TreeItem(n.f.folder.name, vscode.TreeItemCollapsibleState.Expanded);
+      case "info": {
+        const i = new vscode.TreeItem(n.label);
+        i.description = n.description;
+        i.iconPath = n.icon ? new vscode.ThemeIcon(n.icon) : undefined;
+        i.tooltip = n.tooltip ?? n.label;
+        return i;
+      }
+      case "group": {
+        const i = new vscode.TreeItem(n.count === undefined ? n.label : `${n.label} (${n.count})`, n.open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
+        i.iconPath = new vscode.ThemeIcon(n.icon);
+        return i;
+      }
+      case "package": {
+        const i = new vscode.TreeItem(`${plainLabel(n.p.name, 80)} ${plainLabel(n.p.version, 40)}`);
+        i.description = describeBomPackage(n.p);
+        i.iconPath = new vscode.ThemeIcon("package");
+        i.tooltip = [`${n.p.name} ${n.p.version} (${n.p.ecosystem})`, describeBomPackage(n.p), ...n.p.advisories.map((a) => `${a.cve}: ${a.severity}${a.kev ? ", known exploited" : ""}${a.fixedVersion ? `, fixed in ${a.fixedVersion}` : ""}`)].join("\n");
+        return i;
+      }
+    }
+  }
+
+  getChildren(n?: Node): Node[] {
+    if (n) return n.t === "folder" ? this.forFolder(n.f) : n.t === "group" ? n.children : [];
+    if (!this.c.signedIn || !this.c.offers("bom")) return [];
+    const folders = [...this.c.folders.values()];
+    if (folders.length === 0) return [{ t: "info", label: "Open a folder with a git repository", icon: "folder" }];
+    return folders.length === 1 ? this.forFolder(folders[0]!) : folders.map((f) => ({ t: "folder", f }) as Node);
+  }
+
+  private forFolder(f: FolderState): Node[] {
+    const d = f.repo.data;
+    if (!d) {
+      const st = f.repo.state;
+      return [{ t: "info", label: st.kind === "unknown_repository" ? "Valystrum does not know this repository" : st.kind === "loading" ? "Reading from Valystrum" : "Nothing read for this folder yet", icon: "info" }];
+    }
+    const bom = bomOf(d);
+    const out: Node[] = [{ t: "info", label: bom.repository, description: d.scan ? `last CI scan, commit ${d.scan.commitSha.slice(0, 7)}` : "no CI scan yet", icon: "repo" }];
+    const packages: Node[] = bom.ecosystems.map((e) => ({ t: "group", label: e.ecosystem, icon: "folder", count: e.packages.length, open: true, children: e.packages.map((p) => ({ t: "package", p }) as Node) }) as Node);
+    out.push({
+      t: "group", label: "Packages with known problems", icon: "package", count: bom.total, open: true,
+      children: [
+        ...(bom.total === 0 ? [{ t: "info", label: "None in the last CI scan", icon: "pass", tooltip: PACKAGES_NOTE } as Node] : []),
+        ...(bom.exploited ? [{ t: "info", label: `${bom.exploited} known exploited`, icon: "flame" } as Node] : []),
+        ...(bom.licenceConcerns ? [{ t: "info", label: `${bom.licenceConcerns} with a licence the policy rates medium or worse`, icon: "law" } as Node] : []),
+        ...packages,
+        ...(bom.more ? [{ t: "info", label: `${bom.more} more are in Valystrum`, icon: "ellipsis" } as Node] : []),
+        { t: "info", label: "About this list", description: "read only", icon: "info", tooltip: PACKAGES_NOTE } as Node,
+      ],
+    });
+    out.push({ t: "group", label: "AI inventory", icon: "sparkle", open: true, children: [{ t: "info", label: "Not in the editor yet", description: "see Valystrum", icon: "info", tooltip: AI_INVENTORY_NOTE }] });
+    return out;
+  }
+}

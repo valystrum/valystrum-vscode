@@ -9,14 +9,18 @@ const STUB = process.env["VALYSTRUM_STUB_URL"]!;
 const FIXTURE = process.env["VALYSTRUM_FIXTURE"]!;
 const MARKER = "CONTENT_MARKER_7f3a";
 
+type Found = { key: string; ruleId: string; title: string; file: string; line: number; register: { id: string } | null };
 type TestApi = {
-  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void> };
+  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void>; offers(f: "bom" | "exceptionRequests" | "explain"): boolean };
   setOpenExternal(fn: (uri: vscode.Uri) => Thenable<boolean>): void;
+  setPrompts(p: { pickKind(title: string): Thenable<"false_positive" | "accepted_risk" | undefined>; askReason(validate: (v: string) => string | undefined): Thenable<string | undefined> }): void;
+  explanation(): string | null;
+  organisation(): { id: string; slug: string; name: string } | null;
   session(): Promise<{ tokens: { accessToken: string; refreshToken: string }; baseUrl: string } | null>;
   mcpAvailable(): boolean;
   mcpEnabled(): boolean;
   stateDump(): string;
-  folders(): Array<{ repo: { state: { kind: string }; name: string | null } }>;
+  folders(): Array<{ repo: { state: { kind: string }; name: string | null; all(min: string, quiet: boolean): Found[] }; requests: { requests: Array<{ id: string; state: string; findingId: string; decisions: unknown[] }> } }>;
 };
 let api: TestApi;
 
@@ -93,10 +97,30 @@ test("sign-in uses a real loopback redirect and PKCE, and keeps the tokens in se
   assert.ok(!JSON.stringify(vscode.workspace.getConfiguration("valystrum")).includes("vsi_"));
 });
 
-test("the registration names the editor, and the loopback returns for both loopback names", async () => {
+test("the registration is under a neutral name (the platform refuses its own brand), and the loopback returns for both loopback names", async () => {
   const reg = (await calls("/api/oauth/register"))[0]!;
-  assert.match(reg.body.client_name, /^Valystrum for /);
+  assert.match(reg.body.client_name, /^Editor extension( \(.+\))?$/);
+  assert.doesNotMatch(reg.body.client_name, /valystrum|continuous compliance/i);
   assert.deepEqual(reg.body.redirect_uris, ["http://127.0.0.1/callback", "http://localhost/callback"]);
+});
+
+test("the repository is found by the folder's git remote, sent as https without a user name, never by a typed name", async () => {
+  const reads = await calls("/api/ide/findings");
+  assert.ok(reads.length > 0);
+  for (const r of reads) {
+    assert.equal(r.query["remote"], "https://github.com/acme/web.git");
+    assert.equal(r.query["repo"], undefined);
+  }
+  assert.equal(api.folders()[0]!.repo.name, "acme/web", "the name comes from the answer");
+});
+
+test("the status bar and the panel say which organisation the editor is connected to", async () => {
+  await waitFor("the organisation", () => api.organisation() ?? undefined);
+  assert.equal(api.organisation()!.name, "Acme BV");
+  assert.match(phase().tooltip, /Signed in to Acme BV\./);
+  const s = (await calls("/api/ide/session"))[0]!;
+  assert.equal(s.contract, "1");
+  assert.match(s.client!, /^valystrum-vscode\/\d+\.\d+\.\d+$/);
 });
 
 test("the last CI scan's findings are diagnostics: critical and high errors, medium warnings, low information, quiet ones left out", async () => {
@@ -274,9 +298,114 @@ test("the beta sentence is the platform's, word for word, in the view and the st
   assert.ok(phase().tooltip.includes(IDE_BETA));
 });
 
-test("the phase 2 view stays hidden: this server speaks contract 1 only", async () => {
-  const pkg = vscode.extensions.getExtension("valystrum.valystrum")!.packageJSON as { contributes: { views: { valystrum: Array<{ id: string; when?: string }> } } };
+test("the bill of materials view is offered, from the findings the editor already holds, and is read only", async () => {
+  assert.equal(api.controller.offers("bom"), true);
+  const pkg = vscode.extensions.getExtension("valystrum.valystrum")!.packageJSON as { contributes: { views: { valystrum: Array<{ id: string; when?: string }> }; commands: Array<{ command: string }> } };
   assert.equal(pkg.contributes.views.valystrum.find((v) => v.id === "valystrum.bom")!.when, "valystrum.bomAvailable");
+  for (const c of pkg.contributes.commands) assert.doesNotMatch(c.command, /approve|dismiss|decide|reject|withdraw/i, c.command);
+});
+
+test("a finding in the register offers Ask to close and Explain as quick fixes on its line", async () => {
+  const d = await waitFor("a finding on src/a.ts", () => diags("src/a.ts")[0]);
+  const actions = (await vscode.commands.executeCommand("vscode.executeCodeActionProvider", file("src/a.ts"), d.range)) as vscode.CodeAction[];
+  const titles = actions.map((a) => a.title);
+  assert.ok(titles.includes("Valystrum: ask to close this finding"), JSON.stringify(titles));
+  assert.ok(titles.includes("Valystrum: explain this finding"), JSON.stringify(titles));
+});
+
+test("Ask to close: the kind and a reason are sent as one request, and the editor shows it waiting; it never decides", async () => {
+  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")!;
+  assert.ok(f.register, "the finding is in the register");
+  api.setPrompts({ pickKind: async () => "accepted_risk", askReason: async (validate) => { assert.ok(validate(""), "an empty reason is refused"); assert.equal(validate("Behind the WAF"), undefined); return "  Behind the WAF; the endpoint is internal.  "; } });
+  await vscode.commands.executeCommand("valystrum.askToClose", { finding: f });
+  const post = await waitFor("the request", async () => (await calls("/api/ide/exception-requests")).find((l) => l.method === "POST"));
+  assert.deepEqual(post.body, { remote: "https://github.com/acme/web.git", findingId: "f1", kind: "accepted_risk", reason: "Behind the WAF; the endpoint is internal." });
+  assert.ok(!JSON.stringify(post.body).includes(MARKER), "no code travels with it");
+  await waitFor("the request in the view", () => api.folders()[0]!.requests.requests[0]?.state === "pending");
+  // Asking again while it waits sends nothing.
+  await vscode.commands.executeCommand("valystrum.askToClose", { finding: f });
+  await new Promise((r) => setTimeout(r, 400));
+  assert.equal((await calls("/api/ide/exception-requests")).filter((l) => l.method === "POST").length, 1);
+});
+
+test("an assessor's answer shows in the view after a refresh, and the editor has no way to answer", async () => {
+  await control("config", { requests: [{ id: "q1", findingId: "f1", finding: { number: 41, status: "open", url: `${STUB}/next/findings/f1` }, kind: "accepted_risk", reason: "Behind the WAF", reviewAt: null, state: "rejected", createdAt: "2026-12-11T10:00:00.000Z", expiresAt: "2027-01-10T10:00:00.000Z", needsSecond: true, approvalsLeft: 2, decisions: [{ outcome: "reject", by: "Dana Assessor", note: "It is reachable.", at: "2026-12-12T09:00:00.000Z" }] }] });
+  await vscode.commands.executeCommand("valystrum.refresh");
+  await waitFor("the decided request", () => api.folders()[0]!.requests.requests[0]?.state === "rejected");
+  assert.equal(api.folders()[0]!.requests.requests[0]!.decisions.length, 1);
+  const writes = (await log()).filter((l) => l.path.startsWith("/api/ide/exception-requests") && l.method !== "GET" && l.method !== "POST");
+  assert.deepEqual(writes, []);
+  const cmds = (await vscode.commands.getCommands(true)).filter((c) => c.startsWith("valystrum."));
+  for (const c of cmds) assert.doesNotMatch(c, /approve|decide|reject|withdraw/i, c);
+});
+
+test("Explain shows the answer as plain text in a read-only panel, with the notice, and sends only the finding's identity", async () => {
+  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")!;
+  await control("config", { explain: { status: 200, body: { ok: true, data: { explanation: "<script>alert(1)</script> **not bold** [link](https://evil.test)", provider: "Mistral (EU)", generatedAt: "2026-12-11T10:00:00.000Z" } } } });
+  await vscode.commands.executeCommand("valystrum.explain", { finding: f });
+  const post = await waitFor("the explain request", async () => (await calls("/api/ide/explain"))[0]);
+  assert.deepEqual(post.body, { findingId: "f1", remote: "https://github.com/acme/web.git" });
+  const html = await waitFor("the panel", () => api.explanation() ?? undefined);
+  assert.ok(html.includes("Generated by your organisation&#39;s AI provider and may be wrong"));
+  assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt; **not bold** [link](https://evil.test)"));
+  assert.ok(!/<script/i.test(html) && !/<a[\s>]/i.test(html), "no markup of the answer's own");
+  assert.match(html, /default-src 'none'/);
+});
+
+test("Explain without an AI provider says so and shows nothing new", async () => {
+  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")!;
+  const before = api.explanation();
+  await control("config", { explain: { status: 409, body: { ok: false, error: { code: "ai_not_configured", message: "Your organisation has no AI provider set up." } } } });
+  await vscode.commands.executeCommand("valystrum.explain", { finding: f });
+  await waitFor("a second explain request", async () => (await calls("/api/ide/explain")).length === 2);
+  assert.equal(api.explanation(), before);
+  assert.equal(api.controller.offers("explain"), true, "a refusal of this organisation is not an older Valystrum");
+});
+
+test("an older Valystrum (no such route) switches the new features off, keeps the findings, and is probed again on Refresh", async () => {
+  await control("config", { older: true });
+  try {
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("requests off", () => !api.controller.offers("exceptionRequests"));
+    const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")!;
+    await vscode.commands.executeCommand("valystrum.explain", { finding: f });
+    await waitFor("explain off", () => !api.controller.offers("explain"));
+    assert.equal(api.controller.offers("bom"), true, "the bill of materials reads what the findings already carry");
+    assert.ok(diags("src/a.ts").length >= 1, "findings stay");
+  } finally {
+    await control("config", { older: false });
+  }
+  await vscode.commands.executeCommand("valystrum.refresh");
+  await waitFor("offered again", () => api.controller.offers("explain") && api.controller.offers("exceptionRequests"));
+});
+
+test("a remote with a password or token in its address is never sent, and the folder says what to fix", async () => {
+  const cfg = join(FIXTURE, ".git", "config");
+  const original = await fsp.readFile(cfg, "utf8");
+  const before = (await log()).length;
+  await fsp.writeFile(cfg, original.replace("https://github.com/acme/web.git", "https://dana:SECRET_TOKEN_9c1d@github.com/acme/web.git"));
+  try {
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("the credentials message", () => phase().phase === "remote_credentials");
+    assert.match(phase().tooltip, /password or token in its address/);
+    assert.ok(!phase().tooltip.includes("SECRET_TOKEN"));
+    await waitFor("findings gone", () => diags("src/a.ts").length === 0);
+    const after = (await log()).slice(before);
+    assert.ok(!JSON.stringify(after).includes("SECRET_TOKEN"), "the secret reached no request");
+    assert.ok(!after.some((l) => l.path.startsWith("/api/ide/findings")), "no read at all for this folder");
+    assert.ok(!api.stateDump().includes("SECRET_TOKEN"), "and none of the editor's storage");
+    // A user name alone is stripped, not sent.
+    await fsp.writeFile(cfg, original.replace("https://github.com/acme/web.git", "https://dana@github.com/acme/web.git"));
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("ready again", () => phase().phase === "ready" || phase().phase === "scanning");
+    const read = (await calls("/api/ide/findings")).at(-1)!;
+    assert.equal(read.query["remote"], "https://github.com/acme/web.git");
+    assert.ok(!JSON.stringify(await log()).includes("dana@"), "the user name never left the machine");
+  } finally {
+    await fsp.writeFile(cfg, original);
+  }
+  await vscode.commands.executeCommand("valystrum.refresh");
+  await waitFor("ready after restoring", () => phase().phase === "ready" || phase().phase === "scanning");
 });
 
 test("signing out ends the grant on the server and forgets everything", async () => {

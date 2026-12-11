@@ -18,7 +18,12 @@ export async function activate(context: vscode.ExtensionContext) {
       vscode.commands.registerCommand("valystrum.scanChanged", () => controller!.scanChanged()),
       vscode.commands.registerCommand("valystrum.refresh", () => controller!.refreshAll(true)),
       vscode.commands.registerCommand("valystrum.openHelp", () => vscode.env.openExternal(vscode.Uri.parse(HELP_CONNECT_CI))),
-      vscode.commands.registerCommand("valystrum.openFinding", (arg: unknown) => controller!.openFinding(arg && typeof arg === "object" && "finding" in arg ? (arg as { finding: never }).finding : undefined)),
+      vscode.commands.registerCommand("valystrum.openFinding", (arg: unknown) => {
+        const a = arg && typeof arg === "object" ? (arg as { finding?: never; url?: unknown }) : {};
+        return controller!.openFinding(a.finding, typeof a.url === "string" ? a.url : undefined);
+      }),
+      vscode.commands.registerCommand("valystrum.askToClose", (arg: unknown) => controller!.askToClose(arg)),
+      vscode.commands.registerCommand("valystrum.explain", (arg: unknown) => controller!.explain(arg)),
       vscode.commands.registerCommand("valystrum.addMcpServer", async () => {
         const r = await controller!.addMcpServer();
         void vscode.window.showInformationMessage(r);

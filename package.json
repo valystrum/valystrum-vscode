@@ -1,11 +1,17 @@
 {
   "name": "valystrum",
   "displayName": "Valystrum",
-  "description": "See your organisation's Valystrum code findings, vulnerable packages and their context in the editor (beta, not published yet).",
+  "description": "See your organisation's Valystrum code findings, vulnerable packages and their context in the editor, ask to close a finding, and get an explanation of it (beta, not published yet).",
   "version": "0.1.0",
+  "preview": true,
   "publisher": "valystrum",
   "license": "MIT",
   "private": false,
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0e1015",
+    "theme": "dark"
+  },
   "repository": {
     "type": "git",
     "url": "https://github.com/valystrum/valystrum-vscode.git"
@@ -14,6 +20,7 @@
     "url": "https://github.com/valystrum/valystrum-vscode/issues"
   },
   "homepage": "https://help.valystrum.io/developers/switch-on-the-editor-extension/",
+  "qna": "marketplace",
   "categories": [
     "Linters",
     "Other"
@@ -22,8 +29,13 @@
     "security",
     "sast",
     "vulnerabilities",
-    "valystrum",
-    "compliance"
+    "sbom",
+    "bill of materials",
+    "dependencies",
+    "devsecops",
+    "compliance",
+    "code scanning",
+    "valystrum"
   ],
   "engines": {
     "vscode": "^1.101.0",
@@ -93,6 +105,18 @@
         "command": "valystrum.openFinding",
         "title": "Open in Valystrum",
         "category": "Valystrum"
+      },
+      {
+        "command": "valystrum.askToClose",
+        "title": "Ask to close this finding",
+        "category": "Valystrum",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "valystrum.explain",
+        "title": "Explain this finding",
+        "category": "Valystrum",
+        "icon": "$(sparkle)"
       }
     ],
     "viewsContainers": {
@@ -120,7 +144,7 @@
     "viewsWelcome": [
       {
         "view": "valystrum.findings",
-        "contents": "The editor extension is in beta: it may change, a check of a saved file answers in about 15 seconds, and what a check finds is shown in the editor and is not a record in Valystrum.\nThis extension is not published yet.\n[Sign in](command:valystrum.signIn)",
+        "contents": "The editor extension is in beta: it may change, a check of a saved file answers in about 15 seconds, and what a check finds is shown in the editor and is not a record in Valystrum.\nThis extension is not published yet.\nThe approval page in your browser says \"Unverified application\": that is expected for an editor on your own computer. Continue only if you started the sign-in just now.\n[Sign in](command:valystrum.signIn)",
         "when": "!valystrum.signedIn"
       }
     ],
@@ -130,6 +154,42 @@
           "command": "valystrum.refresh",
           "when": "view == valystrum.findings && valystrum.signedIn",
           "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "valystrum.askToClose",
+          "when": "valystrum.signedIn && valystrum.exceptionsAvailable"
+        },
+        {
+          "command": "valystrum.explain",
+          "when": "valystrum.signedIn && valystrum.explainAvailable"
+        },
+        {
+          "command": "valystrum.openFinding",
+          "when": "false"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "valystrum.explain",
+          "when": "view == valystrum.findings && viewItem =~ /^finding\\.register/ && valystrum.explainAvailable",
+          "group": "inline@1"
+        },
+        {
+          "command": "valystrum.askToClose",
+          "when": "view == valystrum.findings && viewItem == finding.register && valystrum.exceptionsAvailable",
+          "group": "inline@2"
+        },
+        {
+          "command": "valystrum.explain",
+          "when": "view == valystrum.findings && viewItem =~ /^finding\\.register/ && valystrum.explainAvailable",
+          "group": "valystrum@1"
+        },
+        {
+          "command": "valystrum.askToClose",
+          "when": "view == valystrum.findings && viewItem == finding.register && valystrum.exceptionsAvailable",
+          "group": "valystrum@2"
         }
       ]
     },

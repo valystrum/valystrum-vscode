@@ -25,6 +25,13 @@ export interface StubConfig {
   accessTtlSec: number;
   supported: string;
   consent: "allow" | "deny";
+  organisation: { id: string; slug: string; name: string };
+  /** The requests to close a finding the stub holds for the person (the platform's own view of them). */
+  requests: Array<Record<string, unknown>>;
+  /** A Valystrum from before v0.56.0: no session, no requests, no explain (a 404 with no body, as Next answers). */
+  older: boolean;
+  /** Explain's answer: the contract of the v0.56.0 brief. */
+  explain: { status: number; body: unknown };
 }
 
 export const sampleFindings = (repo = "acme/web") => ({
@@ -58,7 +65,19 @@ const defaults = (): StubConfig => ({
   accessTtlSec: 900,
   supported: "1",
   consent: "allow",
+  organisation: { id: "o1", slug: "acme", name: "Acme BV" },
+  requests: [],
+  older: false,
+  explain: { status: 200, body: { ok: true, data: { explanation: "The query is built from the name the caller sends, so a quote in it changes the query.\n\nUse a parameterised query.", provider: "Mistral (EU)", generatedAt: "2026-12-11T10:00:00.000Z" } } },
 });
+
+/** The skeleton the platform compares a client_name by (app/lib/oauth/client-name.ts), in short: lookalikes of i, l and 1 fold together. */
+const refusesBrand = (name: string) => {
+  const sk = name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[i1|!]/g, "l").replace(/[^a-z0-9]/g, "");
+  return sk.includes("valystrum".replace(/i/g, "l")) || sk.includes("continuouscompliance".replace(/i/g, "l"));
+};
+/** The repository a git remote names, the way the platform reads one: the path of an https address. null: not an address. */
+const repoOfRemote = (remote: string) => { try { const u = new URL(remote); return u.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, ""); } catch { return null; } };
 
 export interface LogEntry {
   method: string;
@@ -124,6 +143,7 @@ export async function startStub(): Promise<{ url: string; port: number; close():
     if (path === "/api/oauth/register" && req.method === "POST") {
       const body = JSON.parse((await read(req)) || "{}") as { client_name?: string; redirect_uris?: string[] };
       entry.body = body;
+      if (typeof body.client_name === "string" && refusesBrand(body.client_name)) return json(res, 400, { error: "invalid_client_metadata", error_description: "client_name must not imitate Valystrum" });
       if (!Array.isArray(body.redirect_uris) || !body.redirect_uris.every(loopbackOk)) return json(res, 400, { error: "invalid_redirect_uri" });
       const id = `client-${b64(randomBytes(6))}`;
       clients.set(id, body.redirect_uris);
@@ -194,8 +214,51 @@ export async function startStub(): Promise<{ url: string; port: number; close():
       const a = bearer ? access.get(bearer) : undefined;
       if (!a || a.expires < Date.now() || a.grant.revoked) return json(res, 401, { ok: false, error: { code: "invalid_token", message: "Sign in to Valystrum again from your editor." } }, h);
 
+      // The routes v0.56.0 added: an older Valystrum answers 404 with no body.
+      const newRoute = path === "/api/ide/session" || path === "/api/ide/exception-requests" || path === "/api/ide/explain";
+      if (config.older && newRoute) { res.writeHead(404); return res.end(); }
+      const refuse = (status: number, code: string, message: string) => json(res, status, { ok: false, error: { code, message } }, h);
+      /** The repository a request names by `repo` or by `remote`, or the refusal the platform gives. */
+      const named = (repo: unknown, remote: unknown): string | Response | null => {
+        if ((repo === undefined || repo === "") === (remote === undefined || remote === "")) { refuse(400, "invalid_request", "Name the repository with repo or with remote, one of them."); return null; }
+        if (typeof remote === "string") {
+          if (/^\s*(?:[a-z][a-z0-9+.-]*:\/\/)?[^/@\s:]+:[^/@\s]*@/i.test(remote)) { refuse(400, "invalid_request", "remote carries a password or token: send the address without credentials."); return null; }
+          if (/@/.test(remote)) { refuse(400, "invalid_request", "The stub is stricter than the platform: it refuses any user name in a remote, so a test sees the extension strip it."); return null; }
+          const name = repoOfRemote(remote);
+          if (!name || name.split("/").length < 2) { refuse(400, "invalid_request", "remote is not the address of a git repository."); return null; }
+          return name;
+        }
+        return String(repo);
+      };
+      if (path === "/api/ide/session" && req.method === "GET") return json(res, 200, { ok: true, data: { organisation: config.organisation } }, h);
+      if (path === "/api/ide/exception-requests") {
+        let repo: string | Response | null;
+        if (req.method === "GET") repo = named(query["repo"], query["remote"]);
+        else { const b = (entry.body ?? {}) as Record<string, unknown>; repo = named(b["repo"], b["remote"]); }
+        if (repo === null) return;
+        if (!config.knownRepos.some((r) => r.toLowerCase() === String(repo).toLowerCase())) return refuse(404, "unknown_repository", "Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan.");
+        if (req.method === "GET") return json(res, 200, { ok: true, data: { repository: { id: "r1", fullName: String(repo) }, requests: config.requests, more: 0 } }, h);
+        const b = entry.body as { findingId?: unknown; kind?: unknown; reason?: unknown };
+        const sample = sampleFindings(String(repo));
+        const row = sample.findings.map((f) => f.finding).find((f) => f && f.id === b.findingId);
+        if (typeof b.reason !== "string" || !b.reason.trim() || b.reason.length > 2000 || (b.kind !== "false_positive" && b.kind !== "accepted_risk")) return refuse(400, "invalid_request", "Send { repo or remote, findingId, kind, reason, reviewAt? } as JSON.");
+        if (!row) return refuse(404, "unknown_finding", "That finding is not a finding of this repository in your organisation.");
+        if (row.status !== "open") return refuse(422, "finding_not_open", "Only an open finding can be asked to close.");
+        if (config.requests.some((q) => q["findingId"] === row.id && q["kind"] === b.kind && q["state"] === "pending")) return refuse(409, "request_exists", "A request of this kind already waits for this finding.");
+        const made = { id: `q${config.requests.length + 1}`, findingId: row.id, finding: { number: row.number, status: row.status, url: `${base}/next/findings/${row.id}` }, kind: b.kind, reason: b.reason, reviewAt: null, state: "pending", createdAt: "2026-12-11T10:00:00.000Z", expiresAt: "2027-01-10T10:00:00.000Z", needsSecond: b.kind === "accepted_risk", approvalsLeft: b.kind === "accepted_risk" ? 2 : 1, decisions: [] };
+        config.requests = [made, ...config.requests];
+        return json(res, 200, { ok: true, data: { request: made } }, h);
+      }
+      if (path === "/api/ide/explain" && req.method === "POST") {
+        const b = (entry.body ?? {}) as Record<string, unknown>;
+        if (named(b["repo"], b["remote"]) === null) return;
+        return json(res, config.explain.status, config.explain.body, h);
+      }
+
       if (path === "/api/ide/findings" && req.method === "GET") {
-        const repo = query["repo"] ?? "";
+        const named_ = named(query["repo"], query["remote"]);
+        if (named_ === null) return;
+        const repo = String(named_);
         if (!config.knownRepos.some((r) => r.toLowerCase() === repo.toLowerCase())) return json(res, 404, { ok: false, error: { code: "unknown_repository", message: "Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan." } }, h);
         const data = (config.findings ?? sampleFindings(repo)) as object;
         const text = JSON.stringify(data).replaceAll("__BASE__", base);

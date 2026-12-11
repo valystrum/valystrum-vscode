@@ -1,5 +1,8 @@
 import * as vscode from "vscode";
-import { since, SEVERITIES, type Finding, type Severity } from "../core/model.ts";
+import { describeRequest, KIND_LABEL } from "../core/exceptions.ts";
+import type { IdeException } from "../core/contract.ts";
+import { isQuiet, since, SEVERITIES, type Finding, type Severity } from "../core/model.ts";
+import { credentialsSentence } from "../core/repo.ts";
 import type { Controller, FolderState } from "./controller.ts";
 import { HELP_CONNECT_CI } from "./controller.ts";
 import { fromRelative } from "./git.ts";
@@ -10,7 +13,9 @@ type Node =
   | { t: "group"; f: FolderState; severity: Severity; items: Finding[] }
   | { t: "finding"; f: FolderState; finding: Finding }
   | { t: "quiet"; f: FolderState; items: Finding[] }
-  | { t: "packages"; f: FolderState; items: NonNullable<FolderState["repo"]["data"]>["packages"] };
+  | { t: "packages"; f: FolderState; items: NonNullable<FolderState["repo"]["data"]>["packages"] }
+  | { t: "requests"; f: FolderState; items: IdeException[] }
+  | { t: "request"; f: FolderState; r: IdeException };
 
 /** The side panel: the repository's findings by severity. */
 export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Disposable {
@@ -45,6 +50,24 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
         return i;
       }
       case "quiet": { const i = new vscode.TreeItem(`Accepted or false positive (${n.items.length})`, vscode.TreeItemCollapsibleState.Collapsed); i.iconPath = new vscode.ThemeIcon("check"); return i; }
+      case "requests": {
+        const waiting = n.items.filter((r) => r.state === "pending").length;
+        const i = new vscode.TreeItem(`Requests to close (${n.items.length})`, waiting ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
+        i.description = waiting ? `${waiting} waiting` : undefined;
+        i.iconPath = new vscode.ThemeIcon("comment-discussion");
+        i.tooltip = "Your own requests to close a finding as a false positive or an accepted risk. An assessor decides in Valystrum; the editor only asks.";
+        return i;
+      }
+      case "request": {
+        const v = describeRequest(n.r);
+        const i = new vscode.TreeItem(`${n.r.finding?.number ? `Finding ${n.r.finding.number}` : "Finding"}: ${KIND_LABEL[n.r.kind]}`);
+        i.description = v.label;
+        i.iconPath = new vscode.ThemeIcon(v.group === "waiting" ? "watch" : n.r.state === "approved" ? "pass" : n.r.state === "rejected" ? "error" : "circle-slash");
+        // Plain text: the reason and the answers are people's words, shown as they are.
+        i.tooltip = [`${v.label}. ${v.detail}`, `Your reason: ${n.r.reason}`, ...v.answers.map((a) => `Answer: ${a}`)].join("\n\n");
+        if (n.r.finding?.url) i.command = { command: "valystrum.openFinding", title: "Open in Valystrum", arguments: [{ url: n.r.finding.url }] };
+        return i;
+      }
       case "packages": { const i = new vscode.TreeItem(`Vulnerable packages (${n.items.length})`, vscode.TreeItemCollapsibleState.Collapsed); i.iconPath = new vscode.ThemeIcon("package"); return i; }
       case "finding": {
         const f = n.finding;
@@ -54,7 +77,8 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
         i.iconPath = new vscode.ThemeIcon(f.kind === "secret" ? "key" : "shield");
         const root = n.f.git?.root ?? n.f.folder.uri;
         i.command = { command: "vscode.open", title: "Open", arguments: [fromRelative(root, f.file), { selection: new vscode.Range(Math.max(0, f.line - 1), 0, Math.max(0, f.line - 1), 0) }] };
-        i.contextValue = "finding";
+        // A finding in the register can be asked about and explained; a preview-only one cannot yet (core/explain.ts: registerIdOf).
+        i.contextValue = f.register ? (isQuiet(f) ? "finding.register.quiet" : "finding.register") : "finding";
         return i;
       }
     }
@@ -65,12 +89,14 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
     if (!c.signedIn) return [];
     if (!n) {
       const folders = [...c.folders.values()];
-      if (folders.length === 0) return [{ t: "info", label: "Open a folder with a git repository", icon: "folder" }];
-      return folders.length === 1 ? this.forFolder(folders[0]!) : folders.map((f) => ({ t: "folder", f }) as Node);
+      const who: Node[] = c.organisation ? [{ t: "info", label: `Signed in to ${c.organisation.name}`, icon: "account", tooltip: "The organisation this editor is connected to. A person who belongs to several organisations signs in to one at a time: Valystrum: Choose organisation." }] : [];
+      if (folders.length === 0) return [...who, { t: "info", label: "Open a folder with a git repository", icon: "folder" }];
+      return [...who, ...(folders.length === 1 ? this.forFolder(folders[0]!) : folders.map((f) => ({ t: "folder", f }) as Node))];
     }
     if (n.t === "folder") return this.forFolder(n.f);
     if (n.t === "group") return n.items.map((finding) => ({ t: "finding", f: n.f, finding }) as Node);
     if (n.t === "quiet") return n.items.map((finding) => ({ t: "finding", f: n.f, finding }) as Node);
+    if (n.t === "requests") return n.items.map((r) => ({ t: "request", f: n.f, r }) as Node);
     if (n.t === "packages") return n.items.map((p) => ({ t: "info", label: `${p.name} ${p.version}`, description: p.advisories.map((a) => a.cve).join(", "), icon: "package" }) as Node);
     return [];
   }
@@ -80,6 +106,10 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
     const st = f.repo.state;
     const out: Node[] = [];
     if (st.kind === "no_remote") return [{ t: "info", label: "No git remote found", description: "Add a remote that points to your repository", icon: "info" }];
+    if (st.kind === "remote_credentials") {
+      const sentence = credentialsSentence(f.git?.remoteName ?? null);
+      return [{ t: "info", label: "The git remote has credentials in its address", description: "Nothing was sent", icon: "warning", tooltip: sentence }];
+    }
     if (st.kind === "unknown_repository") {
       return [
         { t: "info", label: "Valystrum does not know this repository", description: "Connect it to your CI first", icon: "warning", tooltip: "Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan.", command: { command: "valystrum.openHelp", title: "Open the help article" } },
@@ -103,6 +133,8 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
     }
     if (loud.length === 0 && st.kind === "ready") out.push({ t: "info", label: "No open findings", description: "in the last CI scan", icon: "pass" });
     if (quiet.length) out.push({ t: "quiet", f, items: quiet });
+    if (f.requests.requests.length) out.push({ t: "requests", f, items: f.requests.requests });
+    else if (f.requests.problem && st.kind === "ready") out.push({ t: "info", label: "Requests to close: not read", description: f.requests.problem, icon: "warning", tooltip: f.requests.problem });
     if (d?.packages.some((p) => p.advisories.length)) out.push({ t: "packages", f, items: d.packages.filter((p) => p.advisories.length) });
     return out;
   }
