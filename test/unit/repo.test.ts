@@ -1,51 +1,74 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { chooseRemote, parseGitConfig, parseHead, parseRemoteUrl, repoCandidates } from "../../src/core/repo.ts";
+import { chooseRemote, parseGitConfig, parseHead, parseRemoteUrl, sanitiseRemote } from "../../src/core/repo.ts";
 
-const names = (url: string) => { const r = parseRemoteUrl(url); return r ? repoCandidates(r) : null; };
+const sent = (url: string) => { const r = sanitiseRemote(url); return r.ok ? r.remote : null; };
 
-describe("repository matching from the git remote", () => {
+describe("the remote the extension sends", () => {
   const same: Array<[string, string]> = [
-    ["https://github.com/acme/web.git", "acme/web"],
-    ["https://github.com/acme/web", "acme/web"],
-    ["https://github.com/acme/web/", "acme/web"],
-    ["https://user:ghp_secret@github.com/acme/web.git", "acme/web"],
-    ["git@github.com:acme/web.git", "acme/web"],
-    ["git@github.com:acme/web", "acme/web"],
-    ["ssh://git@github.com/acme/web.git", "acme/web"],
-    ["ssh://git@github.com:22/acme/web.git", "acme/web"],
-    ["git://github.com/acme/web.git", "acme/web"],
-    ["https://github.com:8443/acme/web.git", "acme/web"],
-    ["github.com:acme/web.git", "acme/web"],
-    ["https://gitlab.com/acme/platform/team/web.git", "acme/platform/team/web"],
-    ["git@gitlab.com:acme/platform/team/web.git", "acme/platform/team/web"],
-    ["ssh://git@gitlab.example.com:2222/group/sub/sub2/web.git", "group/sub/sub2/web"],
-    ["https://bitbucket.org/acme/web.git", "acme/web"],
-    ["https://jordy@bitbucket.org/acme/web.git", "acme/web"],
-    ["git@bitbucket.org:acme/web.git", "acme/web"],
-    ["https://bitbucket.example.com/scm/PROJ/web.git", "PROJ/web"],
-    ["ssh://git@bitbucket.example.com:7999/PROJ/web.git", "PROJ/web"],
-    ["https://git.example.com/org/web.git", "org/web"],
-    ["https://github.com/acme/web.with.dots.git", "acme/web.with.dots"],
-    ["https://github.com/acme/web%20app.git", "acme/web app"],
+    ["https://github.com/acme/web.git", "https://github.com/acme/web.git"],
+    ["https://github.com/acme/web", "https://github.com/acme/web"],
+    ["git@github.com:acme/web.git", "https://github.com/acme/web.git"],
+    ["github.com:acme/web.git", "https://github.com/acme/web.git"],
+    ["ssh://git@github.com/acme/web.git", "https://github.com/acme/web.git"],
+    ["ssh://git@github.com:22/acme/web.git", "https://github.com/acme/web.git"],
+    ["git://github.com/acme/web.git", "https://github.com/acme/web.git"],
+    ["https://github.com:8443/acme/web.git", "https://github.com/acme/web.git"],
+    ["https://GitHub.com/acme/web.git?x=1#y", "https://github.com/acme/web.git"],
+    ["https://gitlab.com/acme/platform/team/web.git", "https://gitlab.com/acme/platform/team/web.git"],
+    ["git@gitlab.com:acme/platform/team/web.git", "https://gitlab.com/acme/platform/team/web.git"],
+    ["ssh://git@gitlab.example.com:2222/group/sub/sub2/web.git", "https://gitlab.example.com/group/sub/sub2/web.git"],
+    ["https://jordy@bitbucket.org/acme/web.git", "https://bitbucket.org/acme/web.git"],
+    ["https://bitbucket.example.com/scm/PROJ/web.git", "https://bitbucket.example.com/scm/PROJ/web.git"],
+    ["ssh://git@bitbucket.example.com:7999/PROJ/web.git", "https://bitbucket.example.com/PROJ/web.git"],
+    ["https://git.example.com/org/web.git", "https://git.example.com/org/web.git"],
+    ["https://dev.azure.com/acme/Shop/_git/web", "https://dev.azure.com/acme/Shop/_git/web"],
+    ["https://acme@dev.azure.com/acme/Shop/_git/web", "https://dev.azure.com/acme/Shop/_git/web"],
+    ["git@ssh.dev.azure.com:v3/acme/Shop/web", "https://ssh.dev.azure.com/v3/acme/Shop/web"],
+    ["https://acme.visualstudio.com/DefaultCollection/Shop/_git/web", "https://acme.visualstudio.com/DefaultCollection/Shop/_git/web"],
+    ["https://github.com/acme/web%20app.git", "https://github.com/acme/web%20app.git"],
   ];
-  for (const [url, expected] of same) {
-    it(`reads ${url.replace(/:[^@/]+@/, ":***@")} as ${expected}`, () => assert.deepEqual(names(url), [expected]));
-  }
+  for (const [url, expected] of same) it(`sends ${url} as ${expected}`, () => assert.equal(sent(url), expected));
 
-  it("offers an Azure DevOps repository by its own name first, as Azure Pipelines names it, then with its project, then in full", () => {
+  it("never sends a user name, a password, a port, a query or a fragment, whatever the spelling", () => {
     for (const url of [
-      "https://dev.azure.com/acme/Shop/_git/web",
-      "https://acme@dev.azure.com/acme/Shop/_git/web",
-      "git@ssh.dev.azure.com:v3/acme/Shop/web",
-      "ssh://git@ssh.dev.azure.com/v3/acme/Shop/web",
-      "https://acme.visualstudio.com/Shop/_git/web",
-      "https://acme.visualstudio.com/DefaultCollection/Shop/_git/web",
-    ]) assert.deepEqual(names(url), ["web", "Shop/web", "acme/Shop/web"], url);
+      "https://dana@github.com/acme/web.git", "ssh://dana@github.com:2222/acme/web.git", "dana@github.com:acme/web.git",
+      "https://github.com:8443/acme/web.git?token=abc#frag",
+    ]) {
+      const out = sent(url)!;
+      assert.ok(!/@|:\d|\?|#|dana/.test(out.replace("https://", "")), `${url} -> ${out}`);
+    }
+  });
+
+  it("does not send a remote that carries a password or a token, and says so", () => {
+    for (const url of [
+      "https://user:ghp_secret@github.com/acme/web.git",
+      "https://oauth2:glpat-abc@gitlab.com/acme/web.git",
+      "https://user:@github.com/acme/web.git".replace(":@", ":x@"),
+      "ssh://user:pw@host.example.com/acme/web.git",
+      "user:pw@host.example.com:acme/web.git",
+      "https://ghp_0123456789abcdefghijklmnopqrstuvwx@github.com/acme/web.git",
+      "https://github_pat_11ABCDEFG0abcdefghijklm@github.com/acme/web.git",
+      "https://glpat-abcdefghij1234567890@gitlab.com/acme/web.git",
+    ]) assert.deepEqual(sanitiseRemote(url), { ok: false, why: "credentials" }, url.replace(/:[^@/]+@/, ":***@"));
+  });
+
+  it("does not echo the secret in the answer", () => {
+    assert.ok(!JSON.stringify(sanitiseRemote("https://user:topsecret@github.com/acme/web.git")).includes("topsecret"));
+  });
+
+  it("offers an https address no longer than the platform's limit", () => {
+    assert.equal(sanitiseRemote(`https://github.com/acme/${"x".repeat(600)}`).ok, false);
   });
 
   it("refuses what is not a repository address", () => {
-    for (const bad of ["", "  ", "/home/me/repo", "C:\\repos\\web", "file:///repo", "../web", "https://github.com/", "https://github.com/onlyone", "web"]) assert.equal(parseRemoteUrl(bad), null, bad);
+    for (const bad of ["", "  ", "/home/me/repo", "C:\\repos\\web", "file:///repo", "../web", "https://github.com/", "https://github.com/onlyone", "web", "ftp://github.com/a/b", "https://github.com/a/%E0%A4%A", "https://github.com/a/b c"]) {
+      assert.deepEqual(sanitiseRemote(bad), { ok: false, why: "unusable" }, bad);
+    }
+  });
+
+  it("is read the way the platform reads it: what is sent is itself a repository address", () => {
+    for (const [, out] of same) assert.ok(parseRemoteUrl(out), out);
   });
 });
 
@@ -69,6 +92,10 @@ describe("the git config", () => {
     assert.equal(chooseRemote({ other: "https://github.com/a/b" })?.name, "other");
     assert.equal(chooseRemote({}), null);
   });
+  it("says a remote has credentials instead of falling back to another one", () => {
+    const c = chooseRemote({ origin: "https://u:pw@github.com/a/b.git", mirror: "https://github.com/a/b.git" });
+    assert.deepEqual(c, { name: "origin", answer: { ok: false, why: "credentials" } });
+  });
   it("applies insteadOf, longest prefix first", () => {
     const r = parseGitConfig('[url "git@github.com:"]\n\tinsteadOf = gh:\n[url "git@github.com:acme/"]\n\tinsteadOf = gh:a/\n[remote "origin"]\n\turl = gh:a/web.git\n');
     assert.equal(r["origin"], "git@github.com:acme/web.git");
@@ -80,5 +107,17 @@ describe("the git config", () => {
     assert.deepEqual(parseHead("ref: refs/heads/feature/x-1\n"), { branch: "feature/x-1", sha: null });
     assert.deepEqual(parseHead("0123456789abcdef0123456789abcdef01234567\n"), { branch: null, sha: "0123456789abcdef0123456789abcdef01234567" });
     assert.deepEqual(parseHead("garbage"), { branch: null, sha: null });
+  });
+});
+
+describe("the sentence about credentials in a remote", () => {
+  it("names the git remote, tells what to do, and never quotes an address", async () => {
+    const { credentialsSentence } = await import("../../src/core/repo.ts");
+    const s = credentialsSentence("origin");
+    assert.match(s, /remote "origin"/);
+    assert.match(s, /git remote set-url/);
+    assert.ok(!/ghp_|:\/\/[^/\s]*@/.test(s));
+    assert.match(credentialsSentence('o"rigin<x>'), /remote "originx" /, "the name is cleaned");
+    assert.doesNotMatch(credentialsSentence(null), /remote "/);
   });
 });

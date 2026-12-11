@@ -14,6 +14,9 @@ export interface Snapshot {
   v: typeof CACHE_VERSION;
   /** The server the findings came from: a snapshot of one organisation is never shown after signing in to another. */
   baseUrl: string;
+  /** The git remote the findings were read for, as it was sent (https, no credentials): another remote never shows these. */
+  remote: string;
+  /** The repository's name in Valystrum (`fullName`). */
   repo: string;
   branch: string | null;
   /** Epoch ms of the read that produced them. */
@@ -31,8 +34,8 @@ export function redactForStorage(d: IdeFindings): IdeFindings {
   };
 }
 
-export function toSnapshot(p: { baseUrl: string; repo: string; branch: string | null; data: IdeFindings; now?: number }): Snapshot {
-  return { v: CACHE_VERSION, baseUrl: p.baseUrl, repo: p.repo, branch: p.branch, savedAt: p.now ?? Date.now(), data: redactForStorage(p.data) };
+export function toSnapshot(p: { baseUrl: string; remote: string; repo: string; branch: string | null; data: IdeFindings; now?: number }): Snapshot {
+  return { v: CACHE_VERSION, baseUrl: p.baseUrl, remote: p.remote, repo: p.repo, branch: p.branch, savedAt: p.now ?? Date.now(), data: redactForStorage(p.data) };
 }
 
 /** A stored value read back, or null when it is not one of ours (an older shape, a damaged value). Never throws. */
@@ -40,9 +43,9 @@ export function readSnapshot(raw: unknown): Snapshot | null {
   try {
     if (typeof raw !== "object" || raw === null) return null;
     const r = raw as Record<string, unknown>;
-    if (r["v"] !== CACHE_VERSION || typeof r["baseUrl"] !== "string" || typeof r["repo"] !== "string" || typeof r["savedAt"] !== "number") return null;
+    if (r["v"] !== CACHE_VERSION || typeof r["baseUrl"] !== "string" || typeof r["remote"] !== "string" || typeof r["repo"] !== "string" || typeof r["savedAt"] !== "number") return null;
     if (r["branch"] !== null && typeof r["branch"] !== "string") return null;
-    return { v: CACHE_VERSION, baseUrl: r["baseUrl"], repo: r["repo"], branch: r["branch"] as string | null, savedAt: r["savedAt"], data: findingsData(r["data"], "data") };
+    return { v: CACHE_VERSION, baseUrl: r["baseUrl"], remote: r["remote"], repo: r["repo"], branch: r["branch"] as string | null, savedAt: r["savedAt"], data: findingsData(r["data"], "data") };
   } catch {
     return null;
   }

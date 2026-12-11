@@ -1,10 +1,9 @@
 /**
- * Which Valystrum repository is this workspace? The platform names a repository by what its CI sent
- * (`owner/name` on GitHub, the project path on GitLab, whatever the pipeline's repository name is elsewhere), compared
- * without case. The extension reads the git remote and offers the names that remote could go by, most likely first.
+ * Which Valystrum repository is this workspace? The extension reads the folder's git remote and sends it as `remote=`;
+ * the platform works out which repository it names (any provider, https or ssh), in the caller's organisation only.
+ * This module reads git's own files and cleans the address before it is sent.
  *
- * Pure text in, text out: no file system, no shell. Credentials in a remote's address are dropped at the first step and
- * never leave this module.
+ * Pure text in, text out: no file system, no shell. A user name or password in a remote's address never leaves this module.
  */
 
 export interface Remote { host: string; path: string; port: string | null; kind: "azure" | "bitbucket-server" | "other" }
@@ -49,21 +48,60 @@ function build(host: string, port: string | null, path: string): Remote | null {
   return { host, port, path: segs.join("/"), kind: "other" };
 }
 
-/**
- * The names to ask Valystrum for, most likely first. GitHub, GitLab (subgroups included), Bitbucket and Gitea give one: the
- * path. Azure Repos' CI names a repository by its own name (`Build.Repository.Name`), so the bare name comes first.
- */
-export function repoCandidates(r: Remote): string[] {
-  const segs = r.path.split("/");
-  if (r.kind === "azure") {
-    const repo = segs[segs.length - 1]!;
-    const project = segs[segs.length - 2]!;
-    return unique([repo, `${project}/${repo}`, r.path]);
-  }
-  return [r.path];
-}
+/** What a person reads when their remote carries a password or token. The address itself is never quoted. */
+export const credentialsSentence = (remoteName: string | null): string =>
+  `The git remote ${remoteName ? `"${remoteName.replace(/[^\w.-]/g, "").slice(0, 40)}" ` : ""}of this folder has a password or token in its address. Valystrum never sends it, so nothing was read for this folder. Take the credentials out of the address (git remote set-url <name> https://host/owner/repo.git) and let a credential helper or an SSH key sign you in to git.`;
 
-const unique = (xs: string[]) => [...new Set(xs)];
+const safeDecode = (t: string) => { try { return decodeURIComponent(t); } catch { return t; } };
+
+/** What may be sent of a git remote: its address with no user name or password, or the reason it is not sent. */
+export type SendableRemote = { ok: true; remote: string } | { ok: false; why: "credentials" | "unusable" };
+
+/** A user name that is itself a token (a personal access token used as the user of an https address). */
+const TOKEN_LIKE = /^(?:gh[pousr]_|github_pat_|glpat-|glptt-|xox[a-z]-|AKIA|sk-)|^[A-Za-z0-9_-]{32,}$/;
+
+/**
+ * The remote as it may leave the machine (the platform's contract, ADR-0220 amendment of 2026-12-11: `remote=` rides in a
+ * query string that proxies log, so the user name and password never go). The answer is `https://host/path`, the host and
+ * the path the address names, and nothing else: no user name, no password, no port, no query, no fragment.
+ *
+ * `credentials`: the address carries a password, or an https user name that reads as a token. It is not sent at all, not
+ * even stripped, so a person whose remote holds a secret is told to take it out of the remote.
+ * `unusable`: not an address of a git repository (a local path, a bare name).
+ */
+export function sanitiseRemote(raw: string, maxChars = 500): SendableRemote {
+  const url = raw.trim();
+  if (!url || /[\u0000-\u001f\u007f\s]/.test(url)) return { ok: false, why: "unusable" };
+
+  let host: string;
+  let path: string;
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(url)?.[1]?.toLowerCase();
+  if (scheme) {
+    if (!["http", "https", "ssh", "git", "git+ssh", "ssh+git"].includes(scheme)) return { ok: false, why: "unusable" };
+    let u: URL;
+    try { u = new URL(url); } catch { return { ok: false, why: "unusable" }; }
+    if (!u.hostname) return { ok: false, why: "unusable" };
+    if (u.password) return { ok: false, why: "credentials" };
+    // An ssh user ("git") is no secret; an https user name is a token as often as a name.
+    if (u.username && (scheme === "http" || scheme === "https") && TOKEN_LIKE.test(safeDecode(u.username))) return { ok: false, why: "credentials" };
+    host = u.hostname.toLowerCase();
+    path = u.pathname;
+  } else {
+    // scp-like: [user@]host:path, with no slash before the colon. A Windows drive path is not one.
+    const scp = /^(?:([^@/\s]+)@)?([^:/\s]+):(?!\/\/)(.+)$/.exec(url);
+    if (!scp || /^[A-Za-z]:[\\/]/.test(url)) return { ok: false, why: "unusable" };
+    if (scp[1]?.includes(":")) return { ok: false, why: "credentials" };
+    host = scp[2]!.toLowerCase();
+    path = `/${scp[3]!.replace(/^\/+/, "")}`;
+  }
+
+  const out = `https://${host}${path}`;
+  // The same reading the platform makes: at least an owner and a name, no local path, within the platform's limit.
+  let readable = false;
+  try { readable = parseRemoteUrl(out) !== null; } catch { /* a broken percent escape */ }
+  if (out.length > maxChars || !readable) return { ok: false, why: "unusable" };
+  return { ok: true, remote: out };
+}
 
 export interface GitRemotes { [name: string]: string }
 
@@ -96,13 +134,16 @@ export function parseGitConfig(text: string): GitRemotes {
   return remotes;
 }
 
-/** `origin` first, then `upstream`, then the first remote that reads as a repository address. */
-export function chooseRemote(remotes: GitRemotes): { name: string; remote: Remote } | null {
+/**
+ * `origin` first, then `upstream`, then the others: the first remote whose address is a repository's decides. A remote
+ * that carries credentials decides too (and is not skipped for the next one), so the person is told to clean it.
+ */
+export function chooseRemote(remotes: GitRemotes): { name: string; answer: SendableRemote } | null {
   const order = ["origin", "upstream", ...Object.keys(remotes)];
   for (const name of order) {
     const url = remotes[name];
-    const remote = url ? parseRemoteUrl(url) : null;
-    if (remote) return { name, remote };
+    const answer = url ? sanitiseRemote(url) : null;
+    if (answer && (answer.ok || answer.why === "credentials")) return { name, answer };
   }
   return null;
 }

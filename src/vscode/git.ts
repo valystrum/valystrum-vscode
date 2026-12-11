@@ -1,11 +1,16 @@
 import * as vscode from "vscode";
-import { chooseRemote, parseGitConfig, parseHead, repoCandidates } from "../core/repo.ts";
+import { chooseRemote, parseGitConfig, parseHead } from "../core/repo.ts";
 import type { RepoSource } from "../core/repo-controller.ts";
 
 export interface GitInfo {
   /** The repository's top folder: paths sent to Valystrum are relative to it, as CI's are. */
   root: vscode.Uri;
+  /** The remote and branch to ask Valystrum about: the remote has no user name or password (core/repo.ts: sanitiseRemote). */
   source: RepoSource | null;
+  /** Why there is no source though a remote exists: its address carries a password or token, which is never sent. */
+  remoteProblem: "credentials" | null;
+  /** The git name of the remote that was chosen ("origin"), for the sentence that says what to fix. */
+  remoteName: string | null;
   headSha: string | null;
 }
 
@@ -44,7 +49,9 @@ export async function discoverGit(folder: vscode.Uri): Promise<GitInfo | null> {
       const chosen = config ? chooseRemote(parseGitConfig(config)) : null;
       return {
         root: dir,
-        source: chosen ? { candidates: repoCandidates(chosen.remote), branch: head.branch } : null,
+        source: chosen?.answer.ok ? { remote: chosen.answer.remote, branch: head.branch } : null,
+        remoteProblem: chosen && !chosen.answer.ok ? "credentials" : null,
+        remoteName: chosen?.name ?? null,
         headSha: head.sha,
       };
     }

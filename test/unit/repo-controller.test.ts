@@ -23,7 +23,7 @@ function rig(answer: (name: string, branch: string | null, etag: string | undefi
   let changes = 0;
   const c = new RepoController({
     baseUrl: BASE,
-    findings: async (n, b, e) => { asked.push({ name: n, etag: e }); return answer(n, b, e, asked.length); },
+    findings: async (ref, b, e) => { const n = "remote" in ref ? ref.remote : ref.repo; asked.push({ name: n, etag: e }); return answer(n, b, e, asked.length); },
     store: { load: () => snap, save: (s) => saved.push(s) },
     onChange: () => { changes++; },
     backoff: () => 10,
@@ -33,25 +33,32 @@ function rig(answer: (name: string, branch: string | null, etag: string | undefi
 }
 
 describe("finding the repository", () => {
-  it("asks for each name the remote could go by until one is known", async () => {
-    const r = rig((n) => (n === "Shop/web" ? okR(data()) : fail("unknown_repository")));
-    await r.c.setSource({ candidates: ["web", "Shop/web", "acme/Shop/web"], branch: "main" });
-    assert.deepEqual(r.asked.map((a) => a.name), ["web", "Shop/web"]);
-    assert.equal(r.c.name, "Shop/web");
+  it("asks Valystrum by the folder's remote and takes the repository's name from the answer", async () => {
+    const r = rig(() => okR(data()));
+    await r.c.setSource({ remote: "https://github.com/acme/web.git", branch: "main" });
+    assert.deepEqual(r.asked.map((a) => a.name), ["https://github.com/acme/web.git"]);
+    assert.equal(r.c.name, "acme/web");
     assert.equal(r.c.state.kind, "ready");
-    assert.deepEqual(r.c.target, { repo: "Shop/web", branch: "main" });
+    assert.deepEqual(r.c.target, { repo: "acme/web", branch: "main" });
   });
-  it("says so when Valystrum knows none of them, with the names it tried", async () => {
+  it("says so when Valystrum knows no repository for the remote", async () => {
     const r = rig(() => fail("unknown_repository"));
-    await r.c.setSource({ candidates: ["acme/web"], branch: null });
-    assert.deepEqual(r.c.state, { kind: "unknown_repository", tried: ["acme/web"] });
+    await r.c.setSource({ remote: "https://github.com/acme/web.git", branch: null });
+    assert.deepEqual(r.c.state, { kind: "unknown_repository" });
     assert.equal(r.c.target, null);
     assert.deepEqual(r.c.all(), []);
+    assert.equal(r.asked.length, 1, "one name, one question");
+  });
+  it("says so when the remote carries credentials, and asks nothing", async () => {
+    const r = rig(() => okR(data()));
+    await r.c.setSource(null, "credentials");
+    assert.deepEqual(r.c.state, { kind: "remote_credentials" });
+    assert.equal(r.asked.length, 0);
   });
   it("drops what a saved file showed once the repository is no longer known", async () => {
     let known = true;
     const r = rig(() => (known ? okR(data()) : fail("unknown_repository")));
-    await r.c.setSource({ candidates: ["acme/web"], branch: "main" });
+    await r.c.setSource({ remote: "https://git.test/acme/web", branch: "main" });
     r.c.applyPreview([{ path: "a.ts", cached: false, findings: [{ kind: "sast", ruleId: "r1", title: "T", message: "", severity: "high", line: 7, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null }] }]);
     assert.equal(r.c.all().length, 2);
     known = false;
@@ -64,9 +71,9 @@ describe("finding the repository", () => {
     assert.equal(r.c.state.kind, "no_remote");
     assert.equal(r.asked.length, 0);
   });
-  it("does not ask for the other names once one is known, and sends the ETag", async () => {
+  it("sends the ETag once the repository is known", async () => {
     const r = rig((_n, _b, e) => (e ? ({ ok: true, notModified: true } as const) : okR(data())));
-    await r.c.setSource({ candidates: ["a/b"], branch: "main" });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
     await r.c.refresh();
     assert.equal(r.asked[1]!.etag, '"e1"');
     assert.equal(r.c.state.kind, "ready");
@@ -74,10 +81,10 @@ describe("finding the repository", () => {
   });
   it("does nothing again for the same source", async () => {
     const r = rig(() => okR(data()));
-    await r.c.setSource({ candidates: ["a/b"], branch: "main" });
-    await r.c.setSource({ candidates: ["a/b"], branch: "main" });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
     assert.equal(r.asked.length, 1);
-    await r.c.setSource({ candidates: ["a/b"], branch: "dev" });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "dev" });
     assert.equal(r.asked.length, 2);
   });
 });
@@ -85,7 +92,7 @@ describe("finding the repository", () => {
 describe("what it shows", () => {
   it("lists findings worst first, by file and line, and filters by the lowest severity and by what is quiet", async () => {
     const r = rig(() => okR(data([site("z.ts", 1, "low"), site("a.ts", 9, "critical"), site("a.ts", 2, "high"), { ...site("q.ts", 1, "high"), finding: { ...row, status: "accepted_risk" } }])));
-    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: null });
     assert.deepEqual(r.c.all().map((f) => `${f.file}:${f.line}`), ["a.ts:9", "a.ts:2", "z.ts:1"]);
     assert.deepEqual(r.c.all("high").map((f) => f.file), ["a.ts", "a.ts"]);
     assert.equal(r.c.all("low", true).length, 4, "quiet ones are there when asked for");
@@ -93,7 +100,7 @@ describe("what it shows", () => {
   });
   it("replaces a file's findings with its preview, and keeps the others", async () => {
     const r = rig(() => okR(data()));
-    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: null });
     r.c.applyPreview([{ path: "a.ts", cached: false, findings: [{ kind: "sast", ruleId: "r1", title: "T", message: "", severity: "high", line: 7, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null }] }]);
     assert.equal(r.c.forFile("a.ts")[0]!.line, 7);
     assert.equal(r.c.forFile("a.ts")[0]!.register?.id, "f1", "the platform's context follows the finding");
@@ -103,7 +110,7 @@ describe("what it shows", () => {
   });
   it("marks a file the engine could not read as not checked, until it is checked", async () => {
     const r = rig(() => okR(data()));
-    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: null });
     r.c.markUnread(["a.ts"]);
     assert.equal(r.c.isUnread("a.ts"), true);
     r.c.applyPreview([{ path: "a.ts", cached: false, findings: [] }]);
@@ -111,7 +118,7 @@ describe("what it shows", () => {
   });
   it("moves findings with the edits to the file", async () => {
     const r = rig(() => okR(data()));
-    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: null });
     r.c.applyEdit("a.ts", { startLine: 1, startChar: 0, endLine: 1, endChar: 0, text: "x\ny\n" });
     assert.equal(r.c.forFile("a.ts")[0]!.line, 5);
     assert.equal(r.c.forFile("b.ts")[0]!.line, 9, "another file is not touched");
@@ -122,7 +129,7 @@ describe("offline, refused, delayed", () => {
   it("keeps the last findings when Valystrum cannot be reached, says since when, and tries again with a backoff", async () => {
     let n = 0;
     const r = rig(() => (++n === 1 ? okR(data()) : n < 4 ? fail("offline") : okR(data([site("a.ts", 3)]))), null, { now: () => 5_000 });
-    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: null });
     await r.c.refresh();
     assert.equal(r.c.state.kind, "offline");
     assert.equal((r.c.state as { since: number }).since, 5_000);
@@ -132,9 +139,9 @@ describe("offline, refused, delayed", () => {
     assert.equal(r.asked.length, 4);
   });
   it("starts from the stored snapshot (without code) when the first read fails, and says since when it was read", async () => {
-    const snap = toSnapshot({ baseUrl: BASE, repo: "acme/web", branch: null, data: data(), now: 1_234 });
+    const snap = toSnapshot({ baseUrl: BASE, remote: "https://git.test/acme/web", repo: "acme/web", branch: null, data: data(), now: 1_234 });
     const r = rig(() => fail("offline"), snap, { maxAttempts: 0 });
-    await r.c.setSource({ candidates: ["acme/web"], branch: null });
+    await r.c.setSource({ remote: "https://git.test/acme/web", branch: null });
     assert.equal(r.c.state.kind, "offline");
     assert.equal((r.c.state as { since: number }).since, 1_234);
     assert.equal(r.c.all().length, 2);
@@ -143,25 +150,25 @@ describe("offline, refused, delayed", () => {
   });
   it("ignores a snapshot of another server or another repository or branch", async () => {
     for (const snap of [
-      toSnapshot({ baseUrl: "https://other.test", repo: "acme/web", branch: null, data: data(), now: 1 }),
-      toSnapshot({ baseUrl: BASE, repo: "acme/other", branch: null, data: data(), now: 1 }),
-      toSnapshot({ baseUrl: BASE, repo: "acme/web", branch: "dev", data: data(), now: 1 }),
+      toSnapshot({ baseUrl: "https://other.test", remote: "https://git.test/acme/web", repo: "acme/web", branch: null, data: data(), now: 1 }),
+      toSnapshot({ baseUrl: BASE, remote: "https://git.test/acme/other", repo: "acme/other", branch: null, data: data(), now: 1 }),
+      toSnapshot({ baseUrl: BASE, remote: "https://git.test/acme/web", repo: "acme/web", branch: "dev", data: data(), now: 1 }),
     ]) {
       const r = rig(() => fail("offline"), snap, { maxAttempts: 0 });
-      await r.c.setSource({ candidates: ["acme/web"], branch: null });
+      await r.c.setSource({ remote: "https://git.test/acme/web", branch: null });
       assert.equal(r.c.all().length, 0);
     }
   });
   it("stops retrying after its attempts: no retry storm", async () => {
     const r = rig(() => fail("unavailable"), null, { maxAttempts: 2 });
-    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: null });
     await new Promise((x) => setTimeout(x, 150));
     assert.equal(r.asked.length, 3);
     r.c.dispose();
   });
   it("a refusal is blocked, with the server's sentence, and is not retried", async () => {
     const r = rig(() => fail("refused", { message: "The editor extension is switched off for Acme." }));
-    await r.c.setSource({ candidates: ["a/b"], branch: null });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: null });
     assert.equal(r.c.state.kind, "blocked");
     assert.equal((r.c.state as { failure: Failure }).failure.message, "The editor extension is switched off for Acme.");
     await new Promise((x) => setTimeout(x, 50));
@@ -169,14 +176,15 @@ describe("offline, refused, delayed", () => {
   });
   it("saves a snapshot of every full read", async () => {
     const r = rig(() => okR(data()));
-    await r.c.setSource({ candidates: ["a/b"], branch: "main" });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
     assert.equal(r.saved.length, 1);
-    assert.equal(r.saved[0]!.repo, "a/b");
+    assert.equal(r.saved[0]!.repo, "acme/web", "the name Valystrum gave");
+    assert.equal(r.saved[0]!.remote, "https://git.test/a/b");
     assert.ok(!JSON.stringify(r.saved[0]).includes('"message":"M"'));
   });
   it("forgets everything on reset (signed out)", async () => {
     const r = rig(() => okR(data()));
-    await r.c.setSource({ candidates: ["a/b"], branch: "main" });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
     r.c.reset();
     assert.deepEqual(r.c.all(), []);
     assert.equal(r.c.name, null);

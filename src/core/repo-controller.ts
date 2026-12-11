@@ -6,7 +6,7 @@
  */
 import type { ApiResult, Failure } from "./api.ts";
 import { backoffDelay } from "./backoff.ts";
-import type { IdeFindings, IdeScan } from "./contract.ts";
+import type { IdeFindings, IdeScan, RepoRef } from "./contract.ts";
 import { toSnapshot, type Snapshot } from "./cache.ts";
 import {
   atLeast, ciFindings, previewFindings, shiftFinding, isQuiet, compareSeverity, type Context, type Edit, type Finding, type Severity,
@@ -17,8 +17,10 @@ export type RepoState =
   | { kind: "ready" }
   /** No git remote that reads as a repository address. */
   | { kind: "no_remote" }
-  /** Valystrum holds no repository under any of the names this remote could go by. */
-  | { kind: "unknown_repository"; tried: string[] }
+  /** The remote's address carries a password or a token: it is not sent, and the person is told to take it out. */
+  | { kind: "remote_credentials" }
+  /** Valystrum holds no repository for this remote in the caller's organisation (or none the caller may see). */
+  | { kind: "unknown_repository" }
   /** Cannot read now: the findings of the last good read (if any) stay, with the time of that read. */
   | { kind: "offline"; since: number | null; message: string }
   /** The server refused this editor: sign in, update, or an owner's switch. */
@@ -30,14 +32,14 @@ export interface SnapshotStore {
 }
 
 export interface RepoSource {
-  /** The names to ask for, most likely first. */
-  candidates: string[];
+  /** The folder's git remote as it may be sent: https, no user name, no password (repo.ts: sanitiseRemote). */
+  remote: string;
   branch: string | null;
 }
 
 export interface RepoControllerDeps {
   baseUrl: string;
-  findings(repo: string, branch: string | null, etag: string | undefined, signal?: AbortSignal): Promise<ApiResult<IdeFindings>>;
+  findings(ref: RepoRef, branch: string | null, etag: string | undefined, signal?: AbortSignal): Promise<ApiResult<IdeFindings>>;
   store: SnapshotStore;
   onChange(): void;
   now?: () => number;
@@ -48,7 +50,7 @@ export interface RepoControllerDeps {
 
 export class RepoController {
   state: RepoState = { kind: "loading" };
-  /** The repository's name as Valystrum knows it, once found. */
+  /** The repository's name as Valystrum knows it (`fullName`), once found. */
   name: string | null = null;
   data: IdeFindings | null = null;
   /** When the data on screen was read from Valystrum. */
@@ -76,14 +78,14 @@ export class RepoController {
   }
 
   /** The workspace's repository or branch changed (or this is the first time). Reads at once. */
-  async setSource(src: RepoSource | null): Promise<void> {
-    const same = this.source && src && this.source.branch === src.branch && this.source.candidates.join("\n") === src.candidates.join("\n");
+  async setSource(src: RepoSource | null, problem: "credentials" | null = null): Promise<void> {
+    const same = this.source && src && this.source.branch === src.branch && this.source.remote === src.remote;
     this.source = src;
     if (same) return;
     this.name = null; this.etag = undefined; this.previews.clear(); this.unreadFiles.clear();
-    if (!src) { this.state = { kind: "no_remote" }; this.data = null; this.ci = []; this.d.onChange(); return; }
+    if (!src) { this.state = problem === "credentials" ? { kind: "remote_credentials" } : { kind: "no_remote" }; this.data = null; this.ci = []; this.d.onChange(); return; }
     const snap = this.d.store.load();
-    if (snap && snap.baseUrl === this.d.baseUrl && src.candidates.includes(snap.repo) && snap.branch === src.branch) {
+    if (snap && snap.baseUrl === this.d.baseUrl && snap.remote === src.remote && snap.branch === src.branch) {
       this.useData(snap.data, snap.savedAt);
       this.name = snap.repo;
     } else { this.data = null; this.ci = []; this.readAt = null; }
@@ -99,34 +101,27 @@ export class RepoController {
     const ac = new AbortController();
     this.inflight = ac;
     clearTimeout(this.timer);
-    const names = this.name ? [this.name] : this.source.candidates;
-    let last: Failure | null = null;
-    const tried: string[] = [];
-    for (const n of names) {
-      tried.push(n);
-      const r = await this.d.findings(n, this.source.branch, this.name ? this.etag : undefined, ac.signal);
-      if (this.disposed || ac.signal.aborted) return;
-      if (r.ok) {
-        this.name = n; this.attempt = 0;
-        if ("notModified" in r) { this.readAt = this.now(); this.state = { kind: "ready" }; this.d.onChange(); return; }
-        this.etag = r.etag;
-        this.useData(r.data, this.now());
-        this.d.store.save(toSnapshot({ baseUrl: this.d.baseUrl, repo: n, branch: this.source.branch, data: r.data, now: this.now() }));
-        this.state = { kind: "ready" };
-        this.d.onChange();
-        return;
-      }
-      last = r.failure;
-      if (r.failure.kind !== "unknown_repository") break;
-    }
+    const r = await this.d.findings({ remote: this.source.remote }, this.source.branch, this.name ? this.etag : undefined, ac.signal);
+    if (this.disposed || ac.signal.aborted) return;
     if (this.inflight === ac) this.inflight = null;
-    this.failed(last!, tried);
+    if (r.ok) {
+      this.attempt = 0;
+      if ("notModified" in r) { this.readAt = this.now(); this.state = { kind: "ready" }; this.d.onChange(); return; }
+      this.name = r.data.repository.fullName;
+      this.etag = r.etag;
+      this.useData(r.data, this.now());
+      this.d.store.save(toSnapshot({ baseUrl: this.d.baseUrl, remote: this.source.remote, repo: this.name, branch: this.source.branch, data: r.data, now: this.now() }));
+      this.state = { kind: "ready" };
+      this.d.onChange();
+      return;
+    }
+    this.failed(r.failure);
   }
 
-  private failed(f: Failure, tried: string[]): void {
+  private failed(f: Failure): void {
     if (f.kind === "cancelled") return;
     if (f.kind === "unknown_repository") {
-      this.state = { kind: "unknown_repository", tried }; this.data = null; this.ci = []; this.name = null; this.previews.clear(); this.unreadFiles.clear(); this.d.onChange(); return;
+      this.state = { kind: "unknown_repository" }; this.data = null; this.ci = []; this.name = null; this.previews.clear(); this.unreadFiles.clear(); this.d.onChange(); return;
     }
     if (f.kind === "offline" || f.kind === "timeout" || f.kind === "unavailable" || f.kind === "rate_limited") {
       this.state = { kind: "offline", since: this.readAt, message: f.message };
