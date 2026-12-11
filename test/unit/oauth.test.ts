@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { describe, it } from "node:test";
-import { authorizeUrl, exchangeCode, makePkce, makeState, refreshTokens, registerClient, resourceOf, revokeToken } from "../../src/core/oauth.ts";
+import { authorizeUrl, clientNameFor, exchangeCode, makePkce, makeState, refreshTokens, registerClient, resourceOf, revokeToken } from "../../src/core/oauth.ts";
 import { HttpFailure } from "../../src/core/http.ts";
 import { startLoopback } from "../../src/core/loopback.ts";
 import { mockHttp, reply } from "./helpers.ts";
@@ -49,12 +49,12 @@ describe("the authorization address", () => {
 describe("registration", () => {
   it("registers a public client with a loopback redirect and reads its id", async () => {
     const http = mockHttp(() => reply(201, { client_id: "abc" }));
-    const r = await registerClient(http, BASE, "Valystrum for VS Code");
+    const r = await registerClient(http, BASE, "Editor extension (VS Code)");
     assert.deepEqual(r, { ok: true, value: { clientId: "abc" } });
     const c = http.calls[0]!;
     assert.equal(c.url, `${BASE}/api/oauth/register`);
     assert.equal(c.headers!["content-type"], "application/json");
-    assert.deepEqual(JSON.parse(c.body!), { client_name: "Valystrum for VS Code", redirect_uris: ["http://127.0.0.1/callback", "http://localhost/callback"] });
+    assert.deepEqual(JSON.parse(c.body!), { client_name: "Editor extension (VS Code)", redirect_uris: ["http://127.0.0.1/callback", "http://localhost/callback"] });
   });
   it("says when the server refuses, is busy or cannot be reached", async () => {
     assert.deepEqual(await registerClient(mockHttp(() => reply(400, { error: "invalid_redirect_uri", error_description: "no" })), BASE, "x"), { ok: false, failure: { kind: "refused", error: "invalid_redirect_uri", description: "no" } });
@@ -163,5 +163,39 @@ describe("the loopback receiver", () => {
     const lb = await startLoopback({ state: "S", issuer, timeoutMs: 5000 });
     assert.ok(lb.redirectUri.startsWith("http://127.0.0.1:"));
     lb.close();
+  });
+});
+
+describe("the name the extension registers under", () => {
+  // The platform refuses a client_name that carries its brand after folding lookalikes (app/lib/oauth/client-name.ts): i, l, 1 and | read alike.
+  const brand = (name: string) => {
+    const skeleton = name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[i1|!]/g, "l").replace(/[^a-z0-9]/g, "");
+    return skeleton.includes("valystrum".replace(/i/g, "l")) || skeleton.includes("continuouscompllance") || skeleton.includes("continuouscompliance".replace(/i/g, "l"));
+  };
+
+  it("is neutral: 'Editor extension', with the editor's name when it is a known one", () => {
+    assert.equal(clientNameFor("Visual Studio Code"), "Editor extension (VS Code)");
+    assert.equal(clientNameFor("Visual Studio Code - Insiders"), "Editor extension (VS Code Insiders)");
+    assert.equal(clientNameFor("VSCodium"), "Editor extension (VSCodium)");
+    assert.equal(clientNameFor("Cursor"), "Editor extension (Cursor)");
+    assert.equal(clientNameFor("Windsurf"), "Editor extension (Windsurf)");
+    assert.equal(clientNameFor("Positron"), "Editor extension (Positron)");
+  });
+
+  it("never carries the brand, whatever a fork calls itself", () => {
+    for (const app of ["Valystrum Code", "Va1ystrum", "VaIystrum IDE", "Continuous Compliance Studio", "Cursor\u200B", "", "x".repeat(500), "Official Valystrum Admin"]) {
+      const name = clientNameFor(app);
+      assert.equal(brand(name), false, name);
+      assert.equal(name, "Editor extension", `an unknown editor is not quoted: ${app.slice(0, 20)}`);
+    }
+    for (const app of ["Visual Studio Code", "Visual Studio Code Valystrum", "Cursor", "Windsurf", "", "anything"]) assert.equal(brand(clientNameFor(app)), false);
+  });
+
+  it("is short, has no control or formatting characters and starts as the platform's own example does", () => {
+    for (const app of ["Visual Studio Code - Insiders", "Cursor", "?"]) {
+      const n = clientNameFor(app);
+      assert.ok(n.length <= 100 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(n));
+      assert.ok(n.startsWith("Editor extension"));
+    }
   });
 });

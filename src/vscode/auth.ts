@@ -1,17 +1,15 @@
 import * as vscode from "vscode";
 import type { Http } from "../core/http.ts";
 import { startLoopback } from "../core/loopback.ts";
-import { authorizeUrl, exchangeCode, makePkce, makeState, registerClient, revokeToken, type OAuthFailure } from "../core/oauth.ts";
+import { authorizeUrl, clientNameFor, exchangeCode, makePkce, makeState, registerClient, revokeToken, type OAuthFailure } from "../core/oauth.ts";
 import type { SessionStore } from "../core/session.ts";
 
-const CLIENT_KEY = (baseUrl: string) => `valystrum.client:${baseUrl}`;
+/** The registration is kept per server. The key changed with the name (v0.56.0): a registration made under the old branded name is never reused. */
+export const CLIENT_KEY = (baseUrl: string) => `valystrum.client2:${baseUrl}`;
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000;
 
-/** "Valystrum for VS Code", "Valystrum for Cursor": the name the consent page and the admins' email show. */
-export function clientName(): string {
-  const app = vscode.env.appName;
-  return `Valystrum for ${/^visual studio code/i.test(app) ? "VS Code" : app.slice(0, 40)}`;
-}
+/** The neutral name the editor is registered under: "Editor extension (VS Code)". Never the brand (core/oauth.ts: clientNameFor). */
+export const clientName = (): string => clientNameFor(vscode.env.appName);
 
 export type SignInResult = { ok: true } | { ok: false; message: string; cancelled?: boolean };
 
@@ -21,7 +19,9 @@ function sentence(f: OAuthFailure): string {
     case "unreachable": return "Valystrum cannot be reached. Check the address in the Valystrum settings and your network, then try again.";
     case "invalid_grant": return "The sign-in code was not accepted. Start the sign-in again.";
     case "invalid_client": return "Valystrum did not know this editor's registration. Start the sign-in again.";
-    case "refused": return f.error === "invalid_target" || f.error === "invalid_request"
+    case "refused": return f.error === "invalid_client_metadata"
+      ? "Valystrum did not accept the name this editor registers under. Update the extension."
+      : f.error === "invalid_target" || f.error === "invalid_request"
       ? "This Valystrum server did not accept the editor's request. Update the extension, or ask an owner whether the editor extension is switched on."
       : `Valystrum refused the sign-in (${f.error}).`;
     case "bad_answer": return "Valystrum answered in a way this version of the extension does not understand. Update the extension.";

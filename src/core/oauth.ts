@@ -27,6 +27,27 @@ export type OAuthFailure =
 
 export type OAuthResult<T> = { ok: true; value: T } | { ok: false; failure: OAuthFailure };
 
+/**
+ * The name the extension registers under (RFC 7591 `client_name`), which the consent page shows first and an owner's email
+ * repeats. Valystrum refuses a name that carries its brand ("Valystrum", "Continuous Compliance"), however disguised
+ * (ADR-0220 amendment of 2026-12-10, ADR-0170): the extension is a third party's client of Valystrum, so it says what it
+ * is. A known editor is named after it so an owner can tell connections apart; anything else is just "Editor extension",
+ * because the editor's own name is text a fork chooses and could be anything, the brand included.
+ */
+export function clientNameFor(appName: string): string {
+  const known: Array<[RegExp, string]> = [
+    [/^visual studio code\b.*\binsiders\b/i, "VS Code Insiders"],
+    [/^visual studio code\b/i, "VS Code"],
+    [/^vscodium\b/i, "VSCodium"],
+    [/^cursor$/i, "Cursor"],
+    [/^windsurf\b/i, "Windsurf"],
+    [/^positron\b/i, "Positron"],
+    [/^code - oss$/i, "Code OSS"],
+  ];
+  const editor = known.find(([re]) => re.test(appName.trim()))?.[1];
+  return editor ? `Editor extension (${editor})` : "Editor extension";
+}
+
 export const resourceOf = (baseUrl: string) => `${baseUrl}/api/ide`;
 
 const b64url = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64url");
