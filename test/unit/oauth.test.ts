@@ -54,7 +54,7 @@ describe("registration", () => {
     const c = http.calls[0]!;
     assert.equal(c.url, `${BASE}/api/oauth/register`);
     assert.equal(c.headers!["content-type"], "application/json");
-    assert.deepEqual(JSON.parse(c.body!), { client_name: "Valystrum for VS Code", redirect_uris: ["http://127.0.0.1/callback"] });
+    assert.deepEqual(JSON.parse(c.body!), { client_name: "Valystrum for VS Code", redirect_uris: ["http://127.0.0.1/callback", "http://localhost/callback"] });
   });
   it("says when the server refuses, is busy or cannot be reached", async () => {
     assert.deepEqual(await registerClient(mockHttp(() => reply(400, { error: "invalid_redirect_uri", error_description: "no" })), BASE, "x"), { ok: false, failure: { kind: "refused", error: "invalid_redirect_uri", description: "no" } });

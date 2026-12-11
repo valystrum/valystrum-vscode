@@ -126,7 +126,7 @@ export class RepoController {
   private failed(f: Failure, tried: string[]): void {
     if (f.kind === "cancelled") return;
     if (f.kind === "unknown_repository") {
-      this.state = { kind: "unknown_repository", tried }; this.data = null; this.ci = []; this.name = null; this.d.onChange(); return;
+      this.state = { kind: "unknown_repository", tried }; this.data = null; this.ci = []; this.name = null; this.previews.clear(); this.unreadFiles.clear(); this.d.onChange(); return;
     }
     if (f.kind === "offline" || f.kind === "timeout" || f.kind === "unavailable" || f.kind === "rate_limited") {
       this.state = { kind: "offline", since: this.readAt, message: f.message };
@@ -171,6 +171,7 @@ export class RepoController {
   }
 
   isUnread(path: string) { return this.unreadFiles.has(path); }
+  unreadPaths(): string[] { return [...this.unreadFiles]; }
 
   /** Preview results: they replace the CI findings of those files, matched by rule so the platform's context stays. */
   applyPreview(files: Array<{ path: string; cached: boolean; findings: IdeScan["files"][number]["findings"] }>): void {

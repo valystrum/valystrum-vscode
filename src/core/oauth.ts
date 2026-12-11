@@ -87,9 +87,13 @@ function oauthError(status: number, json: unknown, retryAfterSec: number): OAuth
   return { kind: "refused", error: error || `http_${status}`, description: field(json, "error_description") };
 }
 
-/** RFC 7591. One registration per install and server, kept by the caller. The redirect has no port: a loopback port may differ (RFC 8252 section 7.3). */
+/**
+ * RFC 7591. One registration per install and server, kept by the caller. The redirects have no port: a loopback port may
+ * differ (RFC 8252 section 7.3). `localhost` is registered too, for a remote window, where the editor forwards the port
+ * and names it localhost.
+ */
 export async function registerClient(http: Http, baseUrl: string, clientName: string, signal?: AbortSignal): Promise<OAuthResult<{ clientId: string }>> {
-  const r = await call(http, `${baseUrl}/api/oauth/register`, { method: "POST", contentType: "application/json", body: JSON.stringify({ client_name: clientName, redirect_uris: ["http://127.0.0.1/callback"] }) }, signal);
+  const r = await call(http, `${baseUrl}/api/oauth/register`, { method: "POST", contentType: "application/json", body: JSON.stringify({ client_name: clientName, redirect_uris: ["http://127.0.0.1/callback", "http://localhost/callback"] }) }, signal);
   if (!r.ok) return r;
   const id = field(r.value.json, "client_id");
   return r.value.status === 201 && id ? { ok: true, value: { clientId: id } } : { ok: false, failure: r.value.status === 201 ? { kind: "bad_answer" } : oauthError(r.value.status, r.value.json, r.value.retryAfterSec) };

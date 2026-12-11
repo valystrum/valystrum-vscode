@@ -48,6 +48,16 @@ describe("finding the repository", () => {
     assert.equal(r.c.target, null);
     assert.deepEqual(r.c.all(), []);
   });
+  it("drops what a saved file showed once the repository is no longer known", async () => {
+    let known = true;
+    const r = rig(() => (known ? okR(data()) : fail("unknown_repository")));
+    await r.c.setSource({ candidates: ["acme/web"], branch: "main" });
+    r.c.applyPreview([{ path: "a.ts", cached: false, findings: [{ kind: "sast", ruleId: "r1", title: "T", message: "", severity: "high", line: 7, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null }] }]);
+    assert.equal(r.c.all().length, 2);
+    known = false;
+    await r.c.refresh();
+    assert.deepEqual(r.c.all(), []);
+  });
   it("says so when there is no remote", async () => {
     const r = rig(() => okR(data()));
     await r.c.setSource(null);

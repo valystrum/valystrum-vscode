@@ -17,6 +17,8 @@ export type LoopbackResult =
 
 export interface Loopback {
   redirectUri: string;
+  /** Also accept requests addressed to this host:port (a remote window's forwarded port, as the editor names it). */
+  allowHost(authority: string): void;
   result: Promise<LoopbackResult>;
   close(): void;
 }
@@ -28,6 +30,7 @@ export async function startLoopback(p: { state: string; issuer: string; timeoutM
   let settle!: (r: LoopbackResult) => void;
   const result = new Promise<LoopbackResult>((resolve) => { settle = resolve; });
   const timer: { id?: NodeJS.Timeout } = {};
+  const hosts = new Set<string>();
 
   const finish = (r: LoopbackResult) => {
     clearTimeout(timer.id);
@@ -48,7 +51,7 @@ export async function startLoopback(p: { state: string; issuer: string; timeoutM
       });
       res.end(html);
     };
-    if (req.method !== "GET" || req.headers.host !== `127.0.0.1:${port}`) return send(400, PAGE("Not found", "This address only answers Valystrum's sign-in."));
+    if (req.method !== "GET" || !(req.headers.host === `127.0.0.1:${port}` || (req.headers.host !== undefined && hosts.has(req.headers.host)))) return send(400, PAGE("Not found", "This address only answers Valystrum's sign-in."));
     const url = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
     if (url.pathname !== "/callback") return send(404, PAGE("Not found", "This address only answers Valystrum's sign-in."));
     // A request that does not carry our state is not the answer to our request: ignore it and keep waiting.
@@ -79,5 +82,5 @@ export async function startLoopback(p: { state: string; issuer: string; timeoutM
     if (p.signal.aborted) finish({ kind: "cancelled" });
     else p.signal.addEventListener("abort", () => finish({ kind: "cancelled" }), { once: true });
   }
-  return { redirectUri: `http://127.0.0.1:${port}/callback`, result, close: () => finish({ kind: "cancelled" }) };
+  return { redirectUri: `http://127.0.0.1:${port}/callback`, allowHost: (a) => { hosts.add(a); }, result, close: () => finish({ kind: "cancelled" }) };
 }
