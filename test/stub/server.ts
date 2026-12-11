@@ -1,0 +1,231 @@
+/**
+ * A stand-in for Valystrum's /api/ide door and its OAuth endpoints, for the extension-host tests. It follows the
+ * platform's behaviour where the extension depends on it (ADR-0170 and ADR-0220): dynamic registration with loopback
+ * redirects, the authorization code flow with PKCE S256 and `resource`, single-use codes, refresh rotation with reuse
+ * detection that ends the grant, `vsi_` bearer tokens, the contract header, and the refusals of the contract.
+ *
+ * It is controlled over HTTP (`/__stub/...`) because the tests run in the editor's process and the stub in the runner's.
+ */
+import { createHash, randomBytes } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+
+export interface StubConfig {
+  knownRepos: string[];
+  findings: unknown;
+  /** Findings by file path for the preview scan; a file not listed answers no findings. */
+  scanFindings: Record<string, unknown[]>;
+  scanStatus: "ok" | "delayed" | "unavailable";
+  unreadFiles: string[];
+  packages: { vulnerable: unknown[]; unanswered: string[] };
+  /** Every /api/ide answer is this instead (status, body, headers). */
+  fail: { status: number; body?: unknown; headers?: Record<string, string> } | null;
+  /** Destroy the connection of every /api/ide request: the network is down. */
+  drop: boolean;
+  accessTtlSec: number;
+  supported: string;
+  consent: "allow" | "deny";
+}
+
+export const sampleFindings = (repo = "acme/web") => ({
+  repository: { id: "r1", provider: "github", fullName: repo, defaultBranch: "main" },
+  scan: { id: "s1", branch: "main", commitSha: "abc1234def5678abc1234def5678abc1234def5", scannedAt: "2026-12-10T10:00:00.000Z", passed: false, url: "http://stub/scan" },
+  otherBranch: false,
+  asset: { id: "a1", name: "web-prod", internetFacing: true, businessImpact: "high", attackPaths: 2, topAttackPath: { id: "p1", name: "internet to database" } },
+  controls: [{ code: "A.8.28", title: "Secure coding", framework: "ISO 27001" }],
+  findings: [
+    { kind: "sast", ruleId: "js.sql-injection", title: "SQL injection", message: "User input reaches a query", severity: "high", file: "src/a.ts", line: 3, endLine: 3, column: 1, endColumn: 12, cwe: "CWE-89", fix: "Use a parameterised query", suppressed: false,
+      finding: { id: "f1", number: 41, status: "open", reason: "", reviewAt: null, deadline: "2026-12-17T00:00:00.000Z", overdue: false, url: "__BASE__/next/findings/f1" } },
+    { kind: "sast", ruleId: "js.weak-hash", title: "Weak hash", message: "MD5 is not collision resistant", severity: "medium", file: "src/a.ts", line: 5, endLine: 5, column: null, endColumn: null, cwe: "CWE-328", fix: "Use SHA-256", suppressed: false, finding: null },
+    { kind: "sast", ruleId: "js.eval", title: "Dynamic code", message: "eval of input", severity: "low", file: "src/b.ts", line: 1, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null },
+    { kind: "sast", ruleId: "js.accepted", title: "Accepted thing", message: "m", severity: "high", file: "src/b.ts", line: 2, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false,
+      finding: { id: "f9", number: 9, status: "accepted_risk", reason: "Behind the WAF", reviewAt: "2027-03-01T00:00:00.000Z", deadline: null, overdue: false, url: "__BASE__/next/findings/f9" } },
+  ],
+  secrets: [],
+  packages: [],
+  more: { findings: 0, secrets: 0, packages: 0 },
+});
+
+const defaults = (): StubConfig => ({
+  knownRepos: ["acme/web"],
+  findings: null,
+  scanFindings: {},
+  scanStatus: "ok",
+  unreadFiles: [],
+  packages: { vulnerable: [], unanswered: [] },
+  fail: null,
+  drop: false,
+  accessTtlSec: 900,
+  supported: "1",
+  consent: "allow",
+});
+
+export interface LogEntry {
+  method: string;
+  path: string;
+  query: Record<string, string>;
+  bearer: boolean;
+  contract: string | null;
+  client: string | null;
+  /** The parsed JSON body of an /api/ide POST, or the form of an OAuth POST with secrets left out. */
+  body?: unknown;
+}
+
+interface Grant { id: string; clientId: string; refresh: string; prevRefresh: string | null; revoked: boolean }
+
+const b64 = (b: Buffer) => b.toString("base64url");
+const json = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) => {
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers });
+  res.end(JSON.stringify(body));
+};
+
+export async function startStub(): Promise<{ url: string; port: number; close(): Promise<void>; config: StubConfig; log: LogEntry[]; grants: Map<string, Grant> }> {
+  let config = defaults();
+  const log: LogEntry[] = [];
+  const clients = new Map<string, string[]>();
+  const codes = new Map<string, { clientId: string; redirectUri: string; challenge: string; used: boolean }>();
+  const access = new Map<string, { grant: Grant; expires: number }>();
+  const refresh = new Map<string, Grant>();
+  const grants = new Map<string, Grant>();
+  let base = "";
+
+  const read = (req: IncomingMessage) => new Promise<string>((resolve) => { const c: Buffer[] = []; req.on("data", (d: Buffer) => c.push(d)); req.on("end", () => resolve(Buffer.concat(c).toString("utf8"))); });
+  const loopbackOk = (uri: string) => /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/callback$/.test(uri);
+  const sameSansPort = (a: string, b: string) => a.replace(/^(http:\/\/[^/:]+)(:\d+)?/, "$1") === b.replace(/^(http:\/\/[^/:]+)(:\d+)?/, "$1");
+
+  function mint(grant: Grant) {
+    const a = `vsi_${b64(randomBytes(32))}`;
+    const r = `vsir_${b64(randomBytes(32))}`;
+    access.set(a, { grant, expires: Date.now() + config.accessTtlSec * 1000 });
+    refresh.set(r, grant);
+    grant.prevRefresh = grant.refresh || null;
+    grant.refresh = r;
+    return { access_token: a, token_type: "Bearer", expires_in: config.accessTtlSec, refresh_token: r, scope: "ide" };
+  }
+
+  const server: Server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? "/", base || "http://127.0.0.1");
+    const query = Object.fromEntries(url.searchParams);
+    const path = url.pathname;
+    const entry: LogEntry = { method: req.method ?? "GET", path, query, bearer: /^Bearer vsi_/.test(req.headers.authorization ?? ""), contract: (req.headers["valystrum-ide-contract"] as string) ?? null, client: (req.headers["valystrum-ide-client"] as string) ?? null };
+
+    // ── Control ──────────────────────────────────────────────────────────────
+    if (path.startsWith("/__stub/")) {
+      if (path === "/__stub/log") return json(res, 200, log);
+      if (path === "/__stub/reset") { config = defaults(); log.length = 0; return json(res, 200, {}); }
+      if (path === "/__stub/config") { const patch = JSON.parse(await read(req)) as Partial<StubConfig>; config = { ...config, ...patch }; return json(res, 200, {}); }
+      if (path === "/__stub/expire") { for (const a of access.values()) a.expires = 0; return json(res, 200, {}); }
+      if (path === "/__stub/grants") return json(res, 200, [...grants.values()].map((g) => ({ id: g.id, revoked: g.revoked })));
+      return json(res, 404, {});
+    }
+    log.push(entry);
+
+    // ── OAuth ────────────────────────────────────────────────────────────────
+    if (path === "/api/oauth/register" && req.method === "POST") {
+      const body = JSON.parse((await read(req)) || "{}") as { client_name?: string; redirect_uris?: string[] };
+      entry.body = body;
+      if (!Array.isArray(body.redirect_uris) || !body.redirect_uris.every(loopbackOk)) return json(res, 400, { error: "invalid_redirect_uri" });
+      const id = `client-${b64(randomBytes(6))}`;
+      clients.set(id, body.redirect_uris);
+      return json(res, 201, { client_id: id, client_name: body.client_name, redirect_uris: body.redirect_uris, token_endpoint_auth_method: "none" });
+    }
+    if (path === "/oauth/authorize" && req.method === "GET") {
+      const q = query;
+      entry.body = { ...q, code_challenge: q["code_challenge"] ? "<set>" : undefined, state: q["state"] ? "<set>" : undefined };
+      const reg = clients.get(q["client_id"] ?? "");
+      const bad = (why: string) => { res.writeHead(400, { "content-type": "text/html" }); res.end(`<h1>This connection request cannot be used</h1><p>${why}</p>`); };
+      if (!reg || !q["redirect_uri"] || !reg.some((r) => sameSansPort(r, q["redirect_uri"]!))) return bad("client or redirect");
+      if (q["response_type"] !== "code" || q["code_challenge_method"] !== "S256" || !/^[A-Za-z0-9_-]{43}$/.test(q["code_challenge"] ?? "")) return bad("pkce");
+      if (q["scope"] !== "ide") return bad("scope");
+      if (q["resource"] !== `${base}/api/ide`) return bad("resource");
+      const to = new URL(q["redirect_uri"]!);
+      if (q["state"]) to.searchParams.set("state", q["state"]);
+      to.searchParams.set("iss", base);
+      if (config.consent === "deny") to.searchParams.set("error", "access_denied");
+      else {
+        const code = b64(randomBytes(24));
+        codes.set(code, { clientId: q["client_id"]!, redirectUri: q["redirect_uri"]!, challenge: q["code_challenge"]!, used: false });
+        to.searchParams.set("code", code);
+      }
+      res.writeHead(302, { location: to.toString() });
+      return res.end();
+    }
+    if (path === "/api/oauth/token" && req.method === "POST") {
+      const form = new URLSearchParams(await read(req));
+      entry.body = { grant_type: form.get("grant_type"), resource: form.get("resource"), has_verifier: form.has("code_verifier") };
+      const err = (error: string, status = 400) => json(res, status, { error });
+      if (!clients.has(form.get("client_id") ?? "")) return err("invalid_client", 401);
+      if (form.get("resource") !== `${base}/api/ide`) return err("invalid_target");
+      if (form.get("grant_type") === "authorization_code") {
+        const c = codes.get(form.get("code") ?? "");
+        if (!c || c.used || c.clientId !== form.get("client_id") || c.redirectUri !== form.get("redirect_uri")) return err("invalid_grant");
+        c.used = true;
+        const verifier = form.get("code_verifier") ?? "";
+        if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || createHash("sha256").update(verifier).digest("base64url") !== c.challenge) return err("invalid_grant");
+        const grant: Grant = { id: `g${grants.size + 1}`, clientId: c.clientId, refresh: "", prevRefresh: null, revoked: false };
+        grants.set(grant.id, grant);
+        return json(res, 200, mint(grant));
+      }
+      if (form.get("grant_type") === "refresh_token") {
+        const token = form.get("refresh_token") ?? "";
+        const g = refresh.get(token);
+        if (!g || g.revoked) return err("invalid_grant");
+        if (g.refresh !== token) { g.revoked = true; return err("invalid_grant"); } // reuse: the grant ends
+        return json(res, 200, mint(g));
+      }
+      return err("unsupported_grant_type");
+    }
+    if (path === "/api/oauth/revoke" && req.method === "POST") {
+      const form = new URLSearchParams(await read(req));
+      const g = refresh.get(form.get("token") ?? "");
+      if (g) g.revoked = true;
+      res.writeHead(200); return res.end();
+    }
+
+    // ── The door ─────────────────────────────────────────────────────────────
+    if (path.startsWith("/api/ide/")) {
+      if (config.drop) { req.socket.destroy(); return; }
+      const raw = req.method === "POST" ? await read(req) : "";
+      if (raw) { try { entry.body = JSON.parse(raw); } catch { entry.body = "not json"; } }
+      const h = { "valystrum-ide-contract": "1", "valystrum-ide-contract-supported": config.supported };
+      if (config.fail) return json(res, config.fail.status, config.fail.body ?? "", { ...h, ...(config.fail.headers ?? {}) });
+      if (entry.contract !== "1") return json(res, 400, { ok: false, error: { code: "contract_required", message: "Send the contract header." } }, h);
+      const bearer = /^Bearer (vsi_\S+)$/.exec(req.headers.authorization ?? "")?.[1];
+      const a = bearer ? access.get(bearer) : undefined;
+      if (!a || a.expires < Date.now() || a.grant.revoked) return json(res, 401, { ok: false, error: { code: "invalid_token", message: "Sign in to Valystrum again from your editor." } }, h);
+
+      if (path === "/api/ide/findings" && req.method === "GET") {
+        const repo = query["repo"] ?? "";
+        if (!config.knownRepos.some((r) => r.toLowerCase() === repo.toLowerCase())) return json(res, 404, { ok: false, error: { code: "unknown_repository", message: "Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan." } }, h);
+        const data = (config.findings ?? sampleFindings(repo)) as object;
+        const text = JSON.stringify(data).replaceAll("__BASE__", base);
+        const etag = `"${createHash("sha256").update(text).digest("hex").slice(0, 16)}"`;
+        if (req.headers["if-none-match"] === etag) { res.writeHead(304, { ...h, etag }); return res.end(); }
+        return json(res, 200, { ok: true, data: JSON.parse(text) }, { ...h, etag, "cache-control": "private, no-cache" });
+      }
+      if (path === "/api/ide/scan" && req.method === "POST") {
+        const b = entry.body as { repo: string; files: Array<{ path: string; content: string }> };
+        if (b.files.length > 5) return json(res, 422, { ok: false, error: { code: "too_many_files", message: "A request checks at most 5 files." } }, h);
+        if (b.files.some((f) => /(^|\/)\.env/.test(f.path))) return json(res, 422, { ok: false, error: { code: "secret_file", message: "files[0] is a secrets file by its name." } }, h);
+        const files = b.files.map((f) => {
+          const unread = config.unreadFiles.includes(f.path);
+          const answered = config.scanStatus === "ok" ? !unread : false;
+          return { path: f.path, scanned: answered, cached: false, findings: answered ? (config.scanFindings[f.path] ?? []) : [] };
+        });
+        return json(res, 200, { ok: true, data: { status: config.scanStatus, ...(config.scanStatus === "delayed" ? { retryAfter: 1 } : {}), files, rulesets: { sast: "stub" } } }, h);
+      }
+      if (path === "/api/ide/packages/check" && req.method === "POST") return json(res, 200, { ok: true, data: config.packages }, h);
+      return json(res, 404, { ok: false, error: { code: "invalid_request", message: "no such route" } }, h);
+    }
+    res.writeHead(404); res.end();
+  });
+
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as AddressInfo).port;
+  base = `http://127.0.0.1:${port}`;
+  return {
+    url: base, port, grants, log,
+    get config() { return config; },
+    close: () => new Promise<void>((r) => { server.closeAllConnections(); server.close(() => r()); }),
+  };
+}
