@@ -7,13 +7,12 @@
  * advisories (`findings.packages`, at most 500; `more.packages` counts the rest). It is not the whole bill of materials,
  * and the view says so.
  *
- * AI inventory. The platform keeps one (ADR-0221) and shows it in the app and in `/api/v1`, but the editor's door has no
- * read for it and an editor token opens `/api/ide` only. The view says that in one line instead of staying empty.
+ * AI inventory. The platform keeps one (ADR-0221); the editor's door reads it through `GET /api/ide/ai-inventory`, and the
+ * view lists it read only (src/core/ai-inventory.ts) where the session's features name "ai-inventory".
  */
 import type { IdeFindings } from "./contract.ts";
 import { normaliseSeverity, SEVERITIES, type Severity } from "./model.ts";
 
-export const AI_INVENTORY_NOTE = "The AI inventory (models, datasets and AI services found in the repository) is in Valystrum, not in the editor: this Valystrum does not offer it to the editor yet.";
 export const PACKAGES_NOTE = "Packages of the last CI scan that have a known vulnerability, with their licence verdict. The full bill of materials is in Valystrum.";
 
 export interface BomPackage {

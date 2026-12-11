@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
-import { AI_INVENTORY_NOTE, bomOf, describeBomPackage, PACKAGES_NOTE, type BomPackage } from "../core/bom.ts";
+import { AI_INVENTORY_NOTE, describeAiItem } from "../core/ai-inventory.ts";
+import { bomOf, describeBomPackage, PACKAGES_NOTE, type BomPackage } from "../core/bom.ts";
 import { plainLabel } from "../core/model.ts";
 import type { Controller, FolderState } from "./controller.ts";
 
@@ -7,11 +8,12 @@ type Node =
   | { t: "folder"; f: FolderState }
   | { t: "info"; label: string; description?: string; icon?: string; tooltip?: string }
   | { t: "group"; label: string; icon: string; count?: number; open: boolean; children: Node[] }
-  | { t: "package"; p: BomPackage };
+  | { t: "package"; p: BomPackage }
+  | { t: "ai"; name: string; detail: string; review: "unreviewed" | "approved" | "dismissed" };
 
 /**
- * The bill of materials view: what the last CI scan of the repository says about its packages and the editor's honest
- * answer about the AI inventory. Read only: no node has a command, and nothing in this view approves, dismisses or changes
+ * The bill of materials view: what the last CI scan of the repository says about its packages and what its AI inventory
+ * lists (where the session's features name "ai-inventory"). Read only: no node has a command, and nothing in this view approves, dismisses or changes
  * a row in Valystrum. Text from the server is plain labels and tooltips, never markup.
  */
 export class BomTree implements vscode.TreeDataProvider<Node>, vscode.Disposable {
@@ -42,6 +44,13 @@ export class BomTree implements vscode.TreeDataProvider<Node>, vscode.Disposable
       case "group": {
         const i = new vscode.TreeItem(n.count === undefined ? n.label : `${n.label} (${n.count})`, n.open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
         i.iconPath = new vscode.ThemeIcon(n.icon);
+        return i;
+      }
+      case "ai": {
+        const i = new vscode.TreeItem(n.name);
+        i.description = n.detail;
+        i.iconPath = new vscode.ThemeIcon(n.review === "approved" ? "pass" : n.review === "dismissed" ? "circle-slash" : "question");
+        i.tooltip = `${n.name}\n${n.detail}`;
         return i;
       }
       case "package": {
@@ -82,7 +91,21 @@ export class BomTree implements vscode.TreeDataProvider<Node>, vscode.Disposable
         { t: "info", label: "About this list", description: "read only", icon: "info", tooltip: PACKAGES_NOTE } as Node,
       ],
     });
-    out.push({ t: "group", label: "AI inventory", icon: "sparkle", open: true, children: [{ t: "info", label: "Not in the editor yet", description: "see Valystrum", icon: "info", tooltip: AI_INVENTORY_NOTE }] });
+    if (this.c.offers("aiInventory")) out.push(this.inventoryOf(f));
     return out;
+  }
+
+  /** The AI inventory group: the rows as the platform ordered them (kind, then name), "and more" past its 200, or why there are none. */
+  private inventoryOf(f: FolderState): Node {
+    const inv = f.inventory;
+    const rows: Node[] = inv.items.map((i) => ({ t: "ai", ...describeAiItem(i) }) as Node);
+    const children: Node[] = [
+      ...(inv.problem && !inv.loaded ? [{ t: "info", label: "Could not be read", description: inv.problem, icon: "warning", tooltip: inv.problem } as Node] : []),
+      ...(inv.loaded && rows.length === 0 ? [{ t: "info", label: "None in the AI inventory of this repository", icon: "pass", tooltip: AI_INVENTORY_NOTE } as Node] : []),
+      ...rows,
+      ...(inv.truncated ? [{ t: "info", label: "and more in Valystrum", description: `first ${inv.items.length} shown`, icon: "ellipsis" } as Node] : []),
+      { t: "info", label: "About this list", description: "read only", icon: "info", tooltip: AI_INVENTORY_NOTE } as Node,
+    ];
+    return { t: "group", label: "AI inventory", icon: "sparkle", count: inv.loaded && !inv.truncated ? inv.items.length : undefined, open: true, children } as Node;
   }
 }

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { AI_INVENTORY_NOTE, bomOf, describeBomPackage } from "../../src/core/bom.ts";
+import { bomOf, describeBomPackage } from "../../src/core/bom.ts";
 import type { IdeFindings } from "../../src/core/contract.ts";
 
 const pkg = (name: string, ecosystem: string, severities: string[], over: { kev?: boolean; risk?: string; id?: string; fixed?: string } = {}) => ({
@@ -45,10 +45,5 @@ describe("the bill of materials view's model", () => {
     assert.equal(describeBomPackage(q!), "licence not reported");
     const [r] = bomOf(data([pkg("z", "npm", ["high"], { fixed: "" })])).ecosystems[0]!.packages;
     assert.match(describeBomPackage(r!), /no fixed version known/);
-  });
-
-  it("says the AI inventory is not in the editor, without claiming there is none", () => {
-    assert.match(AI_INVENTORY_NOTE, /does not offer it to the editor yet/);
-    assert.doesNotMatch(AI_INVENTORY_NOTE, /no AI|none found|empty/i);
   });
 });

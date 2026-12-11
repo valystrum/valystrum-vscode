@@ -2,8 +2,9 @@ import * as vscode from "vscode";
 import { IdeApi, type Failure } from "../core/api.ts";
 import { readSnapshot, type Snapshot } from "../core/cache.ts";
 import { IDE_BETA, LIMITS, type IdeSession } from "../core/contract.ts";
+import { AiInventory } from "../core/ai-inventory.ts";
 import { checkReason, ExceptionRequests, KIND_LABEL, requestFor, type ExceptionKind } from "../core/exceptions.ts";
-import { registerIdOf } from "../core/explain.ts";
+import { explainRefusal, registerIdOf } from "../core/explain.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, plainLabel, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
@@ -39,6 +40,8 @@ export interface FolderState {
   scan: ScanController;
   /** The person's own requests to close a finding of this repository (ADR-0222). */
   requests: ExceptionRequests;
+  /** The AI this repository uses (ADR-0221), read only. */
+  inventory: AiInventory;
   scanState: ScanState;
   shown: Set<string>;
   lastRead: number;
@@ -145,7 +148,7 @@ export class Controller implements vscode.Disposable {
   /** Builds what depends on the server address and the session. */
   private rebuild(): void {
     const base = this.settings.baseUrl;
-    for (const fs_ of this.folders.values()) { fs_.scan.dispose(); fs_.repo.dispose(); fs_.requests.dispose(); }
+    for (const fs_ of this.folders.values()) { fs_.scan.dispose(); fs_.repo.dispose(); fs_.requests.dispose(); fs_.inventory.dispose(); }
     this.folders.clear();
     this.diagnostics.clear();
     this.packageDiagnostics.clear();
@@ -202,7 +205,7 @@ export class Controller implements vscode.Disposable {
     if (!this.api) return;
     const wanted = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file");
     for (const [key, fstate] of this.folders) {
-      if (!wanted.some((f) => f.uri.toString() === key)) { fstate.scan.dispose(); fstate.repo.dispose(); fstate.requests.dispose(); this.folders.delete(key); }
+      if (!wanted.some((f) => f.uri.toString() === key)) { fstate.scan.dispose(); fstate.repo.dispose(); fstate.requests.dispose(); fstate.inventory.dispose(); this.folders.delete(key); }
     }
     for (const folder of wanted) if (!this.folders.has(folder.uri.toString())) await this.addFolder(folder);
     this.changed();
@@ -217,6 +220,7 @@ export class Controller implements vscode.Disposable {
       create: (ref, body, signal) => api.askToClose(ref, body, signal),
       onChange: () => { this.updatePhase2(); this.changed(); },
     });
+    const inventory = new AiInventory({ read: (ref, signal) => api.aiInventory(ref, signal), onChange: () => { this.updatePhase2(); this.changed(); } });
     const repo: RepoController = new RepoController({
       baseUrl: this.settings.baseUrl!,
       findings: (ref, branch, etag, signal) => api.findings(ref, branch, etag, signal),
@@ -233,7 +237,7 @@ export class Controller implements vscode.Disposable {
       onResults: (files) => repo.applyPreview(files),
       onUnread: (paths) => repo.markUnread(paths),
     });
-    const fstate: FolderState = { folder, git: null, repo, scan, requests, scanState: { kind: "idle" }, shown: new Set(), lastRead: 0 };
+    const fstate: FolderState = { folder, git: null, repo, scan, requests, inventory, scanState: { kind: "idle" }, shown: new Set(), lastRead: 0 };
     this.folders.set(key, fstate);
     await this.bind(fstate);
   }
@@ -245,6 +249,7 @@ export class Controller implements vscode.Disposable {
     await f.repo.setSource(f.git?.source ?? null, f.git?.remoteProblem ?? null);
     f.lastRead = Date.now();
     await this.loadRequests(f);
+    await this.loadInventory(f);
   }
 
   /** The organisation this token is for, for the status bar and the panel. A failure leaves it unknown: nothing else depends on it. */
@@ -253,6 +258,13 @@ export class Controller implements vscode.Disposable {
     if (!api || !this.signedIn) return;
     const r = await api.session();
     this.organisation = r.ok && "data" in r ? { ...r.data.organisation, name: plainLabel(r.data.organisation.name) } : null;
+    this.updatePhase2();
+    // The session's list of features says what to show: read what is newly offered, and drop what is not.
+    for (const f of this.folders.values()) {
+      if (!supports(api, "exceptionRequests")) f.requests.reset();
+      if (!supports(api, "aiInventory")) f.inventory.reset();
+      else if (!f.inventory.loaded) await this.loadInventory(f);
+    }
     this.changed();
   }
 
@@ -261,6 +273,12 @@ export class Controller implements vscode.Disposable {
     if (!this.api || !this.signedIn || !f.git?.source || !supports(this.api, "exceptionRequests") || f.repo.state.kind === "unknown_repository") { f.requests.reset(); return; }
     await f.requests.refresh(f.git.source.remote);
     this.updatePhase2();
+  }
+
+  /** The repository's AI inventory, when this Valystrum offers it (the session lists "ai-inventory") and knows the repository. */
+  private async loadInventory(f: FolderState): Promise<void> {
+    if (!this.api || !this.signedIn || !f.git?.source || !supports(this.api, "aiInventory") || f.repo.state.kind === "unknown_repository") { f.inventory.reset(); return; }
+    await f.inventory.refresh(f.git.source.remote);
   }
 
   /** On focus, a push, the poll or a command: read the findings again. At most every five minutes unless forced. */
@@ -278,6 +296,7 @@ export class Controller implements vscode.Disposable {
       else if (force && !f.repo.name && f.git?.source) { await f.repo.setSource(null); await f.repo.setSource(f.git.source); }
       else await f.repo.refresh();
       await this.loadRequests(f);
+      await this.loadInventory(f);
     }
     if (force) void this.loadSession();
     this.changed();
@@ -285,7 +304,8 @@ export class Controller implements vscode.Disposable {
 
   private clearAll(): void {
     this.organisation = null;
-    for (const f of this.folders.values()) { f.scan.clear(); f.repo.reset(); f.requests.reset(); void this.context.workspaceState.update(`valystrum.snapshot:${f.folder.uri.toString()}`, undefined); }
+    this.api?.forgetSession();
+    for (const f of this.folders.values()) { f.scan.clear(); f.repo.reset(); f.requests.reset(); f.inventory.reset(); void this.context.workspaceState.update(`valystrum.snapshot:${f.folder.uri.toString()}`, undefined); }
     this.diagnostics.clear();
     this.packageDiagnostics.clear();
     this.packages?.forget();
@@ -476,7 +496,7 @@ export class Controller implements vscode.Disposable {
     }
     if (!r.ok && r.failure.kind === "cancelled") return;
     if (!r.ok && r.failure.kind === "signed_out") void this.onSecretsChanged();
-    void vscode.window.showWarningMessage(`Valystrum: ${r.ok ? "Valystrum did not answer." : r.failure.message}`);
+    void vscode.window.showWarningMessage(`Valystrum: ${r.ok ? "Valystrum did not answer." : explainRefusal(r.failure)}`);
   }
 
   /** The quick fixes of a line a finding marks: ask to close it, explain it. Only for a finding in the register, and only where the server offers it. */

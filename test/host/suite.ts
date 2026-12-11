@@ -11,7 +11,7 @@ const MARKER = "CONTENT_MARKER_7f3a";
 
 type Found = { key: string; ruleId: string; title: string; file: string; line: number; register: { id: string } | null };
 type TestApi = {
-  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void>; offers(f: "bom" | "exceptionRequests" | "explain"): boolean };
+  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void>; offers(f: "bom" | "exceptionRequests" | "explain" | "aiInventory"): boolean };
   setOpenExternal(fn: (uri: vscode.Uri) => Thenable<boolean>): void;
   setPrompts(p: { pickKind(title: string): Thenable<"false_positive" | "accepted_risk" | undefined>; askReason(validate: (v: string) => string | undefined): Thenable<string | undefined> }): void;
   explanation(): string | null;
@@ -20,7 +20,7 @@ type TestApi = {
   mcpAvailable(): boolean;
   mcpEnabled(): boolean;
   stateDump(): string;
-  folders(): Array<{ repo: { state: { kind: string }; name: string | null; all(min: string, quiet: boolean): Found[] }; requests: { requests: Array<{ id: string; state: string; findingId: string; decisions: unknown[] }> } }>;
+  folders(): Array<{ repo: { state: { kind: string }; name: string | null; all(min: string, quiet: boolean): Found[] }; requests: { requests: Array<{ id: string; state: string; findingId: string; decisions: unknown[] }> }; inventory: { loaded: boolean; truncated: boolean; items: Array<{ kind: string; name: string }> } }>;
 };
 let api: TestApi;
 
@@ -360,6 +360,44 @@ test("Explain without an AI provider says so and shows nothing new", async () =>
   await waitFor("a second explain request", async () => (await calls("/api/ide/explain")).length === 2);
   assert.equal(api.explanation(), before);
   assert.equal(api.controller.offers("explain"), true, "a refusal of this organisation is not an older Valystrum");
+});
+
+test("the AI inventory is read by the folder's remote and listed read only, from the session that names it", async () => {
+  assert.equal(api.controller.offers("aiInventory"), true);
+  await waitFor("the inventory", () => api.folders()[0]!.inventory.items.length === 3);
+  const read = (await calls("/api/ide/ai-inventory"))[0]!;
+  assert.deepEqual(read.query, { remote: "https://github.com/acme/web.git" });
+  assert.equal(api.folders()[0]!.inventory.truncated, false);
+  const pkg = vscode.extensions.getExtension("valystrum.valystrum")!.packageJSON as { contributes: { commands: Array<{ command: string }> } };
+  assert.deepEqual(pkg.contributes.commands.filter((c) => /inventory/i.test(c.command)), [], "no command changes an inventory row");
+});
+
+test("a session that lists only some features hides the others, without asking for them", async () => {
+  await control("config", { features: ["bom"] });
+  try {
+    const before = (await log()).length;
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("the other features off", () => !api.controller.offers("explain") && !api.controller.offers("exceptionRequests") && !api.controller.offers("aiInventory"));
+    assert.equal(api.controller.offers("bom"), true);
+    await waitFor("the inventory emptied", () => !api.folders()[0]!.inventory.loaded);
+    const after = (await log()).slice(before);
+    assert.ok(!after.some((l) => l.path === "/api/ide/exception-requests" || l.path === "/api/ide/explain"), "no call for a feature the session did not list");
+  } finally {
+    await control("config", { features: ["bom", "exceptions", "explain", "ai-inventory"] });
+  }
+  await vscode.commands.executeCommand("valystrum.refresh");
+  await waitFor("all offered again", () => api.controller.offers("explain") && api.controller.offers("exceptionRequests") && api.controller.offers("aiInventory"));
+});
+
+test("a session with no list of features (an older Valystrum) is probed as before", async () => {
+  await control("config", { features: null });
+  try {
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await new Promise((r) => setTimeout(r, 600));
+    assert.equal(api.controller.offers("explain") && api.controller.offers("exceptionRequests") && api.controller.offers("aiInventory"), true);
+  } finally {
+    await control("config", { features: ["bom", "exceptions", "explain", "ai-inventory"] });
+  }
 });
 
 test("an older Valystrum (no such route) switches the new features off, keeps the findings, and is probed again on Refresh", async () => {

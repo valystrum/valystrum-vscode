@@ -30,8 +30,13 @@ export interface StubConfig {
   requests: Array<Record<string, unknown>>;
   /** A Valystrum from before v0.56.0: no session, no requests, no explain (a 404 with no body, as Next answers). */
   older: boolean;
-  /** Explain's answer: the contract of the v0.56.0 brief. */
+  /** Explain's answer, in the platform's contract (ADR-0224). */
   explain: { status: number; body: unknown };
+  /** The session's `features`; null leaves the list out, as a Valystrum from before it does. */
+  features: string[] | null;
+  /** The AI inventory rows the stub holds (kind, name, provider, review, format) and whether the answer says there are more. */
+  aiItems: Array<{ kind: string; name: string; provider: string | null; review: string; format: string | null }>;
+  aiTruncated: boolean;
 }
 
 export const sampleFindings = (repo = "acme/web") => ({
@@ -68,7 +73,14 @@ const defaults = (): StubConfig => ({
   organisation: { id: "o1", slug: "acme", name: "Acme BV" },
   requests: [],
   older: false,
-  explain: { status: 200, body: { ok: true, data: { explanation: "The query is built from the name the caller sends, so a quote in it changes the query.\n\nUse a parameterised query.", provider: "Mistral (EU)", generatedAt: "2026-12-11T10:00:00.000Z" } } },
+  explain: { status: 200, body: { ok: true, data: { explanation: "The query is built from the name the caller sends, so a quote in it changes the query.\n\nUse a parameterised query.\n\nWritten by AI (Mistral AI, model mistral-large-latest) from what Valystrum holds about this finding, not from your code. It may be wrong: check it before you rely on it.", provider: "Mistral AI, model mistral-large-latest", generatedAt: "2026-12-11T10:00:00.000Z" } } },
+  features: ["bom", "exceptions", "explain", "ai-inventory"],
+  aiItems: [
+    { kind: "model", name: "gpt-4o", provider: "OpenAI", review: "unreviewed", format: null },
+    { kind: "model_file", name: "weights.pkl", provider: null, review: "unreviewed", format: "pickle" },
+    { kind: "sdk", name: "openai", provider: "OpenAI", review: "approved", format: null },
+  ],
+  aiTruncated: false,
 });
 
 /** The skeleton the platform compares a client_name by (app/lib/oauth/client-name.ts), in short: lookalikes of i, l and 1 fold together. */
@@ -215,7 +227,7 @@ export async function startStub(): Promise<{ url: string; port: number; close():
       if (!a || a.expires < Date.now() || a.grant.revoked) return json(res, 401, { ok: false, error: { code: "invalid_token", message: "Sign in to Valystrum again from your editor." } }, h);
 
       // The routes v0.56.0 added: an older Valystrum answers 404 with no body.
-      const newRoute = path === "/api/ide/session" || path === "/api/ide/exception-requests" || path === "/api/ide/explain";
+      const newRoute = path === "/api/ide/session" || path === "/api/ide/exception-requests" || path === "/api/ide/explain" || path === "/api/ide/ai-inventory";
       if (config.older && newRoute) { res.writeHead(404); return res.end(); }
       const refuse = (status: number, code: string, message: string) => json(res, status, { ok: false, error: { code, message } }, h);
       /** The repository a request names by `repo` or by `remote`, or the refusal the platform gives. */
@@ -230,7 +242,7 @@ export async function startStub(): Promise<{ url: string; port: number; close():
         }
         return String(repo);
       };
-      if (path === "/api/ide/session" && req.method === "GET") return json(res, 200, { ok: true, data: { organisation: config.organisation } }, h);
+      if (path === "/api/ide/session" && req.method === "GET") return json(res, 200, { ok: true, data: { organisation: config.organisation, ...(config.features ? { features: config.features } : {}) } }, h);
       if (path === "/api/ide/exception-requests") {
         let repo: string | Response | null;
         if (req.method === "GET") repo = named(query["repo"], query["remote"]);
@@ -248,6 +260,12 @@ export async function startStub(): Promise<{ url: string; port: number; close():
         const made = { id: `q${config.requests.length + 1}`, findingId: row.id, finding: { number: row.number, status: row.status, url: `${base}/next/findings/${row.id}` }, kind: b.kind, reason: b.reason, reviewAt: null, state: "pending", createdAt: "2026-12-11T10:00:00.000Z", expiresAt: "2027-01-10T10:00:00.000Z", needsSecond: b.kind === "accepted_risk", approvalsLeft: b.kind === "accepted_risk" ? 2 : 1, decisions: [] };
         config.requests = [made, ...config.requests];
         return json(res, 200, { ok: true, data: { request: made } }, h);
+      }
+      if (path === "/api/ide/ai-inventory" && req.method === "GET") {
+        const repo = named(query["repo"], query["remote"]);
+        if (repo === null) return;
+        if (!config.knownRepos.some((r) => r.toLowerCase() === String(repo).toLowerCase())) return refuse(404, "unknown_repository", "Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan.");
+        return json(res, 200, { ok: true, data: { repository: { id: "r1", fullName: String(repo) }, items: config.aiItems, truncated: config.aiTruncated } }, h);
       }
       if (path === "/api/ide/explain" && req.method === "POST") {
         const b = (entry.body ?? {}) as Record<string, unknown>;
