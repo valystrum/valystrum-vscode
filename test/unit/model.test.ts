@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import type { IdeFindings, IdePreviewFinding } from "../../src/core/contract.ts";
 import {
-  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, END_OF_LINE, hoverModel, isQuiet, levelOf, normaliseSeverity, placeOf, plainLabel, previewFindings, shiftFinding, since,
+  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, END_OF_LINE, hoverModel, isQuiet, levelOf, normaliseSeverity, placeOf, plainLabel, utf16Offset, previewFindings, shiftFinding, since,
   type Finding,
 } from "../../src/core/model.ts";
 import { readSnapshot, redactForStorage, toSnapshot } from "../../src/core/cache.ts";
@@ -197,6 +197,43 @@ describe("where a finding sits in the editor", () => {
     assert.equal(line.slice(p.startChar, p.endChar), "eval(input);");
     const p2 = at(1, 1, 5, 16);
     assert.equal(line.slice(p2.startChar, p2.endChar), "eval(input)");
+  });
+
+  it("converts the platform's code point columns to the editor's UTF-16 units with the line's text: an emoji is one and two", () => {
+    const text = ["x", "const s = \"😀😀\"; eval(y);", "é = eval(z);"];
+    const lineText = (n: number) => text[n];
+    // Line 2: 😀 is one code point and two units. `eval(y)` starts at code point 17 (1-based) = 16 code points in, 18 units in.
+    const line = text[1]!;
+    const p = placeOf({ line: 2, endLine: 2, column: 17, endColumn: 24 }, lineText);
+    assert.deepEqual(p, { startLine: 1, startChar: 18, endLine: 1, endChar: 25 });
+    assert.equal(line.slice(p.startChar, p.endChar), "eval(y)", "the range covers exactly the match");
+    // Without the text the numbers are used as they are (a file that is not open): two units off here.
+    assert.deepEqual(placeOf({ line: 2, endLine: 2, column: 17, endColumn: 24 }), { startLine: 1, startChar: 16, endLine: 1, endChar: 23 });
+    // A character of the Basic Multilingual Plane (é) is one code point and one unit: nothing moves.
+    assert.deepEqual(placeOf({ line: 3, endLine: 3, column: 5, endColumn: 13 }, lineText), { startLine: 2, startChar: 4, endLine: 2, endChar: 12 });
+  });
+
+  it("converts each end on its own line, and clamps a column past the end of the line as before", () => {
+    const text = ["a😀b = 1", "😀 end"];
+    const lineText = (n: number) => text[n];
+    // From `b` (code point 3) on line 1 to after the emoji and the space (code point 3 + 1 = column 4) on line 2.
+    assert.deepEqual(placeOf({ line: 1, endLine: 2, column: 3, endColumn: 3 }, lineText), { startLine: 0, startChar: 3, endLine: 1, endChar: 3 });
+    const past = placeOf({ line: 1, endLine: 1, column: 3, endColumn: 99 }, lineText);
+    assert.equal(past.endChar, text[0]!.length + (98 - [...text[0]!].length), "past the end stays past it, for the editor to clamp");
+    assert.ok(past.endChar > text[0]!.length);
+  });
+
+  it("leaves a whole-line mark and a missing line text alone", () => {
+    assert.deepEqual(placeOf({ line: 2, endLine: null, column: null, endColumn: null }, () => "😀"), { startLine: 1, startChar: 0, endLine: 1, endChar: END_OF_LINE });
+    assert.deepEqual(placeOf({ line: 9, endLine: 9, column: 4, endColumn: 6 }, () => undefined), { startLine: 8, startChar: 3, endLine: 8, endChar: 5 });
+  });
+
+  it("counts code points into text as UTF-16 units", () => {
+    assert.equal(utf16Offset("a😀b", 0), 0);
+    assert.equal(utf16Offset("a😀b", 2), 3);
+    assert.equal(utf16Offset("a😀b", 3), 4);
+    assert.equal(utf16Offset("a😀b", 5), 6, "past the end is added one for one");
+    assert.equal(utf16Offset("\ud83d", 1), 1, "a lone surrogate is one unit");
   });
 
   it("spans lines: the end line is the match's last line and the end column is on that line", () => {

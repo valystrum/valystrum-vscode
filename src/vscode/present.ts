@@ -22,14 +22,17 @@ export function safeLink(url: string | null | undefined, baseUrl: string | null)
   } catch { return null; }
 }
 
-export function findingRange(f: Finding): vscode.Range {
-  const p = placeOf(f);
+/** The text of a line of an open document, for the code point to UTF-16 conversion of a column. */
+const linesOf = (doc?: vscode.TextDocument) => doc ? (n: number) => (n < doc.lineCount ? doc.lineAt(n).text : undefined) : undefined;
+
+export function findingRange(f: Finding, doc?: vscode.TextDocument): vscode.Range {
+  const p = placeOf(f, linesOf(doc));
   return new vscode.Range(p.startLine, p.startChar, p.endLine, p.endChar);
 }
 
-export function toDiagnostic(f: Finding, baseUrl: string | null): vscode.Diagnostic {
+export function toDiagnostic(f: Finding, baseUrl: string | null, doc?: vscode.TextDocument): vscode.Diagnostic {
   const text = [f.title && f.message ? `${f.title}: ${f.message}` : f.title || f.message || f.ruleId, `(${describeProvenance(f.provenance)}${f.moved ? "; this line was edited since" : ""})`].join(" ");
-  const d = new vscode.Diagnostic(findingRange(f), text, diagnosticSeverity(f.severity));
+  const d = new vscode.Diagnostic(findingRange(f, doc), text, diagnosticSeverity(f.severity));
   d.source = "Valystrum";
   const link = safeLink(f.register?.url, baseUrl);
   d.code = link ? { value: f.ruleId, target: link } : f.ruleId;

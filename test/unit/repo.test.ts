@@ -53,6 +53,16 @@ describe("the remote the extension sends", () => {
     ]) assert.deepEqual(sanitiseRemote(url), { ok: false, why: "credentials" }, url.replace(/:[^@/]+@/, ":***@"));
   });
 
+  it("never lets an @ into the host: part of a user name is not sent as one", () => {
+    for (const url of ["tok@en@github.com:owner/repo.git", "a@b@c@github.com:owner/repo.git", "@github.com:owner/repo.git"]) {
+      const r = sanitiseRemote(url);
+      assert.deepEqual(r, { ok: false, why: "unusable" }, url);
+    }
+    // The address forms are read by a URL parser, which takes the last @ as the end of the user info.
+    assert.equal(sent("ssh://tok@en@github.com/owner/repo.git"), "https://github.com/owner/repo.git");
+    assert.equal(sent("https://tok@en@github.com/owner/repo.git"), "https://github.com/owner/repo.git");
+    assert.equal(parseRemoteUrl("tok@en@github.com:owner/repo.git"), null, "and the platform's reading of it agrees: not a repository");
+  });
   it("does not echo the secret in the answer", () => {
     assert.ok(!JSON.stringify(sanitiseRemote("https://user:topsecret@github.com/acme/web.git")).includes("topsecret"));
   });

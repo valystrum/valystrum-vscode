@@ -48,6 +48,10 @@ The bill of materials view, the AI inventory, the request to close a finding and
 - Requests to close a finding are `src/core/exceptions.ts` and `IdeApi.askToClose` / `exceptionRequests`. There is no call that decides, approves, rejects or withdraws, and tests hold that.
 - Explain is `IdeApi.explain` and `src/core/explain.ts`, pinned to the platform's own schema in `contract/` (`POST /api/ide/explain`). Every refusal the platform names has its own kind and sentence (`failureOf` in `src/core/api.ts`, `explainRefusal` in `src/core/explain.ts`), and a refusal that has a JSON body is never read as "no such route".
 
+## Where a finding is marked
+
+The platform sends line and column from 1, the end column as the first column after the match, and columns in Unicode code points (its scanner converts Opengrep's byte columns; its SARIF declares `unicodeCodePoints`). `placeOf` in `src/core/model.ts` moves them to the editor's 0-based positions and, given the line's text from an open document, converts each code point column to UTF-16 units (an emoji is one code point and two units). A file that is not open is marked without the conversion and again when it is opened.
+
 ## Rules for changes
 
 - No telemetry, no shell execution, no `eval`, no dynamic code loading. Lint refuses `child_process`, `vm` and `eval` in the extension.

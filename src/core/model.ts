@@ -132,31 +132,40 @@ export const END_OF_LINE = 10_000;
 
 export interface Place { startLine: number; startChar: number; endLine: number; endChar: number }
 
+/** `codePoints` code points into `text`, as UTF-16 code units. Past the end of the text the rest is added one for one, so the editor clamps it. */
+export function utf16Offset(text: string, codePoints: number): number {
+  let units = 0;
+  let left = codePoints;
+  while (left > 0 && units < text.length) { units += text.codePointAt(units)! > 0xffff ? 2 : 1; left--; }
+  return units + left;
+}
+
 /**
  * A finding's place as the editor counts it: lines and characters from 0, the end not included.
  *
- * The platform passes the scanner's numbers on unchanged (sast/server.py `position`; Opengrep's `start` and `end`), and
+ * The platform passes the scanner's lines and columns on (sast/server.py `position`; Opengrep's `start` and `end`), and
  * they are SARIF's: `line` and `column` count from 1, `endLine` is the last line of the match and `endColumn` is the
  * column of the first character AFTER it (SARIF 3.30.5 to 3.30.8; the platform's own SARIF output writes them to
  * `region.startLine/startColumn/endLine/endColumn` as they are). The editor counts from 0, and its range end is also the
  * first position after the range. So the start moves down by one and so does the end, and nothing else: a match of
  * `eval(x)` that starts at column 1 and has endColumn 8 is the range 0 to 7.
  *
- * The unit of a column is not converted. The platform's SARIF declares `columnKind: "unicodeCodePoints"` while the editor
- * counts UTF-16 code units, and the scanner's own unit is not documented (it may be bytes). All three agree on a line whose
- * text before the match has only characters of the Basic Multilingual Plane written in one byte, which is the usual case;
- * a character outside it (an emoji) or a multi-byte one before the match moves the mark by the difference, and a mark
- * past the end of the line is clamped. See the open question in the CHANGELOG.
+ * The platform's columns count Unicode code points (sast/server.py converts Opengrep's byte columns, and its SARIF declares
+ * `columnKind: "unicodeCodePoints"`), and the editor counts UTF-16 code units: a character outside the Basic Multilingual
+ * Plane (an emoji) is one code point and two units. So when the line's text is given, each column is converted on the
+ * line it sits on. A column past the end of the line stays past it and the editor clamps it; without the text (a file that
+ * is not open) the numbers are used as they are, which is exact for a line without such a character before the match.
  *
  * Without a column the whole line (or lines) is marked. An end that would not be after the start is made one character
  * long, so the squiggle is never empty.
  */
-export function placeOf(f: Pick<Finding, "line" | "endLine" | "column" | "endColumn">): Place {
+export function placeOf(f: Pick<Finding, "line" | "endLine" | "column" | "endColumn">, lineText?: (line: number) => string | undefined): Place {
   const startLine = Math.max(0, f.line - 1);
   const endLine = Math.max(startLine, (f.endLine ?? f.line) - 1);
   if (f.column === null || f.column < 1) return { startLine, startChar: 0, endLine, endChar: END_OF_LINE };
-  const startChar = f.column - 1;
-  const endChar = f.endColumn !== null && f.endColumn >= 1 ? f.endColumn - 1 : END_OF_LINE;
+  const units = (line: number, codePoints: number) => { const t = lineText?.(line); return t === undefined ? codePoints : utf16Offset(t, codePoints); };
+  const startChar = units(startLine, f.column - 1);
+  const endChar = f.endColumn !== null && f.endColumn >= 1 ? units(endLine, f.endColumn - 1) : END_OF_LINE;
   return { startLine, startChar, endLine, endChar: endLine === startLine ? Math.max(endChar, startChar + 1) : endChar };
 }
 

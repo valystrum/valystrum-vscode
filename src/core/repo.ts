@@ -17,7 +17,7 @@ export function parseRemoteUrl(raw: string): Remote | null {
   if (!url) return null;
 
   // scp-like: [user@]host:path, with no scheme and no slash before the colon.
-  const scp = /^(?:[^@/\s]+@)?([^:/\s]+):(?!\/\/)(.+)$/.exec(url);
+  const scp = /^(?:[^@/\s]+@)?([^:/@\s]+):(?!\/\/)(.+)$/.exec(url);
   if (scp && !/^[A-Za-z]:[\\/]/.test(url) && !/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) {
     return build(scp[1]!.toLowerCase(), null, clean(scp[2]!));
   }
@@ -88,7 +88,8 @@ export function sanitiseRemote(raw: string, maxChars = 500): SendableRemote {
     path = u.pathname;
   } else {
     // scp-like: [user@]host:path, with no slash before the colon. A Windows drive path is not one.
-    const scp = /^(?:([^@/\s]+)@)?([^:/\s]+):(?!\/\/)(.+)$/.exec(url);
+    // The host takes no `@`: `tok@en@host:o/r` has no readable user and host, so it is not sent (a host with an `@` would leak part of a user name).
+    const scp = /^(?:([^@/\s]+)@)?([^:/@\s]+):(?!\/\/)(.+)$/.exec(url);
     if (!scp || /^[A-Za-z]:[\\/]/.test(url)) return { ok: false, why: "unusable" };
     if (scp[1]?.includes(":")) return { ok: false, why: "credentials" };
     host = scp[2]!.toLowerCase();

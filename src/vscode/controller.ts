@@ -130,7 +130,8 @@ export class Controller implements vscode.Disposable {
       vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration("valystrum")) void this.onSettings(); }),
       vscode.workspace.onDidChangeWorkspaceFolders(() => void this.syncFolders()),
       vscode.workspace.onDidSaveTextDocument((doc) => this.onSave(doc)),
-      vscode.workspace.onDidOpenTextDocument((doc) => void this.checkPackagesOf(doc)),
+      // A file opened later is marked again with its own text, so a column is converted to the editor's units.
+      vscode.workspace.onDidOpenTextDocument((doc) => { if (doc.uri.scheme === "file") this.scheduleRender(); void this.checkPackagesOf(doc); }),
       vscode.workspace.onDidChangeTextDocument((e) => this.onEdit(e)),
       vscode.window.onDidChangeWindowState((s) => { if (s.focused) void this.refreshAll(false); }),
       vscode.window.onDidChangeVisibleTextEditors((es) => { for (const e of es) void this.checkPackagesOf(e.document); }),
@@ -582,7 +583,8 @@ export class Controller implements vscode.Disposable {
       const next = new Set<string>();
       for (const rel of new Set([...f.repo.files(min), ...f.repo.unreadPaths()])) {
         const uri = fromRelative(root, rel);
-        const diags = f.repo.forFile(rel, min).map((x) => toDiagnostic(x, base));
+        const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+        const diags = f.repo.forFile(rel, min).map((x) => toDiagnostic(x, base, open));
         if (f.repo.isUnread(rel)) diags.push(new vscode.Diagnostic(new vscode.Range(0, 0, 0, 0), "Valystrum could not read this file to the end, so it was not checked. This is not a clean result.", vscode.DiagnosticSeverity.Information));
         this.diagnostics.set(uri, diags);
         next.add(uri.toString());
