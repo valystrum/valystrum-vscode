@@ -187,7 +187,7 @@ export class Controller implements vscode.Disposable {
     const was = this.signedIn;
     this.signedIn = (await this.store.read()) !== null;
     await vscode.commands.executeCommand("setContext", "valystrum.signedIn", this.signedIn);
-    if (this.signedIn && !was) { this.problem = null; void this.loadSession(); void this.refreshAll(true); }
+    if (this.signedIn && !was) { this.problem = null; void this.refreshAll(true); }
     if (!this.signedIn && was) this.clearAll();
     this.updatePhase2();
     this.changed();
@@ -260,11 +260,10 @@ export class Controller implements vscode.Disposable {
     const r = await api.session();
     this.organisation = r.ok && "data" in r ? { ...r.data.organisation, name: plainLabel(r.data.organisation.name) } : null;
     this.updatePhase2();
-    // The session's list of features says what to show: read what is newly offered, and drop what is not.
+    // The session's list of features says what to show: drop what it no longer lists (the loads that follow read only what it does).
     for (const f of this.folders.values()) {
       if (!supports(api, "exceptionRequests")) f.requests.reset();
       if (!supports(api, "aiInventory")) f.inventory.reset();
-      else if (!f.inventory.loaded) await this.loadInventory(f);
     }
     this.changed();
   }
@@ -286,7 +285,7 @@ export class Controller implements vscode.Disposable {
   async refreshAll(force: boolean): Promise<void> {
     if (!this.signedIn || !vscode.workspace.isTrusted) return;
     // A person's own refresh asks again what this Valystrum offers: it may have been updated since a route answered "no such route".
-    if (force) { this.api?.unavailable.clear(); this.updatePhase2(); }
+    if (force) { this.api?.unavailable.clear(); await this.loadSession(); }
     for (const f of this.folders.values()) {
       if (!force && Date.now() - f.lastRead < POLL_MS) continue;
       f.lastRead = Date.now();
@@ -299,7 +298,6 @@ export class Controller implements vscode.Disposable {
       await this.loadRequests(f);
       await this.loadInventory(f);
     }
-    if (force) void this.loadSession();
     this.changed();
   }
 
