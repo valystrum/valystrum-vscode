@@ -120,7 +120,7 @@
     "viewsWelcome": [
       {
         "view": "valystrum.findings",
-        "contents": "Valystrum is in beta, and this extension is not published yet.\n[Sign in](command:valystrum.signIn)",
+        "contents": "The editor extension is in beta: it may change, a check of a saved file answers in about 15 seconds, and what a check finds is shown in the editor and is not a record in Valystrum.\nThis extension is not published yet.\n[Sign in](command:valystrum.signIn)",
         "when": "!valystrum.signedIn"
       }
     ],
@@ -157,7 +157,7 @@
         "valystrum.scanOnSave": {
           "type": "boolean",
           "default": true,
-          "markdownDescription": "Check a file when you save it. The saved file is sent to Valystrum to be checked in memory and is not stored. Nothing is sent until you have signed in."
+          "markdownDescription": "Check a file when you save it. A saved file is checked in memory and is not stored. Nothing is sent until you have signed in."
         },
         "valystrum.minimumSeverity": {
           "type": "string",

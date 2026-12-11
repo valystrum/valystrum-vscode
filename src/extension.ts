@@ -1,0 +1,39 @@
+import * as vscode from "vscode";
+import { Controller, HELP_CONNECT_CI } from "./vscode/controller.ts";
+
+let controller: Controller | undefined;
+
+export async function activate(context: vscode.ExtensionContext) {
+  // Nothing runs until the workspace is trusted (plan X5): no read of a remote, no request, no timer. The manifest also
+  // declares that restricted workspaces are not supported, so the editor does not load this code at all until then.
+  const begin = async () => {
+    if (controller) return;
+    controller = new Controller(context);
+    context.subscriptions.push(controller);
+    context.subscriptions.push(
+      vscode.commands.registerCommand("valystrum.signIn", () => controller!.signIn()),
+      vscode.commands.registerCommand("valystrum.signOut", () => controller!.signOut()),
+      vscode.commands.registerCommand("valystrum.chooseOrganisation", () => controller!.chooseOrganisation()),
+      vscode.commands.registerCommand("valystrum.scanFile", () => controller!.scanDocument(vscode.window.activeTextEditor?.document)),
+      vscode.commands.registerCommand("valystrum.scanChanged", () => controller!.scanChanged()),
+      vscode.commands.registerCommand("valystrum.refresh", () => controller!.refreshAll(true)),
+      vscode.commands.registerCommand("valystrum.openHelp", () => vscode.env.openExternal(vscode.Uri.parse(HELP_CONNECT_CI))),
+      vscode.commands.registerCommand("valystrum.openFinding", (arg: unknown) => controller!.openFinding(arg && typeof arg === "object" && "finding" in arg ? (arg as { finding: never }).finding : undefined)),
+      vscode.commands.registerCommand("valystrum.addMcpServer", async () => {
+        const r = await controller!.addMcpServer();
+        void vscode.window.showInformationMessage(r);
+      }),
+    );
+    await controller.start();
+  };
+
+  if (vscode.workspace.isTrusted) await begin();
+  else context.subscriptions.push(vscode.workspace.onDidGrantWorkspaceTrust(() => { void begin(); }));
+
+  return context.extensionMode === vscode.ExtensionMode.Test ? { test: () => controller?.testApi() } : undefined;
+}
+
+export function deactivate() {
+  controller?.dispose();
+  controller = undefined;
+}
