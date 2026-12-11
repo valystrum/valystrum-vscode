@@ -25,6 +25,9 @@
     "unknown_finding": 404,
     "request_exists": 409,
     "finding_not_open": 422,
+    "ai_not_configured": 409,
+    "ai_limit_reached": 402,
+    "ai_unavailable": 503,
     "too_large": 413,
     "too_many_files": 422,
     "invalid_path": 422,
@@ -46,12 +49,15 @@
     "remoteChars": 500,
     "branchChars": 255,
     "reasonChars": 2000,
+    "aiInventoryRows": 200,
     "perMinute": {
       "address": 300,
       "connection": 120,
       "filesPerPerson": 20,
       "filesPerOrganisation": 120,
-      "packageChecksPerPerson": 10
+      "packageChecksPerPerson": 10,
+      "explainsPerPerson": 5,
+      "explainsPerOrganisation": 30
     }
   },
   "endpoints": {
@@ -982,6 +988,12 @@
                   "null"
                 ]
               },
+              "acceptedRiskReviewDate": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "state": {
                 "type": "string",
                 "enum": [
@@ -1144,6 +1156,12 @@
                     "null"
                   ]
                 },
+                "acceptedRiskReviewDate": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "state": {
                   "type": "string",
                   "enum": [
@@ -1254,10 +1272,158 @@
               "name"
             ],
             "additionalProperties": false
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "bom",
+                "exceptions",
+                "explain",
+                "ai-inventory"
+              ]
+            }
           }
         },
         "required": [
-          "organisation"
+          "organisation",
+          "features"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "POST /api/ide/explain": {
+      "body": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "remote": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "findingId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "findingId"
+        ],
+        "additionalProperties": false
+      },
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "explanation": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "generatedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "explanation",
+          "provider",
+          "generatedAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "GET /api/ide/ai-inventory": {
+      "query": [
+        "repo",
+        "remote"
+      ],
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repository": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "fullName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "fullName"
+            ],
+            "additionalProperties": false
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "sdk",
+                    "provider",
+                    "model",
+                    "model_file",
+                    "dataset",
+                    "endpoint"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "review": {
+                  "type": "string",
+                  "enum": [
+                    "unreviewed",
+                    "approved",
+                    "dismissed"
+                  ]
+                },
+                "format": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "name",
+                "provider",
+                "review",
+                "format"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repository",
+          "items",
+          "truncated"
         ],
         "additionalProperties": false
       }

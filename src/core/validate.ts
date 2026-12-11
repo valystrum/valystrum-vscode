@@ -71,7 +71,9 @@ export function obj<S extends Record<string, V<unknown>>>(shape: S): V<Shape<S>>
     if (typeof v !== "object" || v === null || Array.isArray(v)) throw new ShapeError(p, "an object");
     const out: Record<string, unknown> = {};
     for (const [k, check] of Object.entries(shape)) {
-      out[k] = check((v as Record<string, unknown>)[k], p ? `${p}.${k}` : k);
+      const x = check((v as Record<string, unknown>)[k], p ? `${p}.${k}` : k);
+      // A key the server left out stays out (an optional key is never `undefined` in the result).
+      if (x !== undefined || !(check as { optionalKey?: true }).optionalKey) out[k] = x;
     }
     return out as Shape<S>;
   };

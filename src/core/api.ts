@@ -5,10 +5,10 @@
  */
 import { HttpFailure, type Http } from "./http.ts";
 import {
-  CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, exceptionData, exceptionsData, findingsData, isErrorCode, packagesData, refusalError, scanData, sessionData,
-  type ErrorCode, type ExceptionRequestBody, type IdeException, type IdeExceptions, type IdeFindings, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
+  CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, aiInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, isErrorCode, packagesData, refusalError, scanData, sessionData,
+  type ErrorCode, type ExceptionRequestBody, type IdeAiInventory, type IdeException, type IdeExceptions, type IdeExplanation, type IdeFeature, type IdeFindings, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
 } from "./contract.ts";
-import { EXPLAIN_ERROR_STATUS, explainData, type IdeExplanation, type Phase2Feature } from "./phase2.ts";
+import type { Phase2Feature } from "./phase2.ts";
 import type { SessionManager } from "./session.ts";
 import type { V } from "./validate.ts";
 
@@ -24,6 +24,8 @@ export type FailureKind =
   | "door_closed" // 404 without a body: this server has no editor door
   | "feature_unavailable" // 404 without a body from a call this server may not have yet: an older Valystrum
   | "not_configured" // 409 ai_not_configured: the organisation has no AI provider for Explain
+  | "ai_limit" // 402 ai_limit_reached: the organisation's AI limit or credits are used up
+  | "ai_unavailable" // 503 ai_unavailable: the AI provider failed or timed out; try again
   | "offline"
   | "timeout"
   | "cancelled";
@@ -81,6 +83,11 @@ export class IdeApi {
   supported: number[] = [];
   /** Features this server answered "no such route" for. Cleared when the session is rebuilt (a new address or an update). */
   readonly unavailable = new Set<Phase2Feature>();
+  /**
+   * The features the last session answer listed that this build knows, or null when none was read or the platform sent no
+   * list (an older Valystrum): then a feature is probed rather than hidden. Set by `session()`; cleared by `forgetSession()`.
+   */
+  features: readonly IdeFeature[] | null = null;
 
   private readonly deps: { baseUrl: string; http: Http; session: SessionManager; clientVersion: string };
   private readonly speaks: readonly number[];
@@ -111,8 +118,14 @@ export class IdeApi {
 
   /** Which organisation the token belongs to (ADR-0220 amendment of 2026-12-11). */
   session(signal?: AbortSignal): Promise<ApiResult<IdeSession>> {
-    return this.request({ method: "GET", path: "/api/ide/session", parse: sessionData, timeoutMs: TIMEOUT_MS.read, signal });
+    return this.request({ method: "GET", path: "/api/ide/session", parse: sessionData, timeoutMs: TIMEOUT_MS.read, signal }).then((r) => {
+      if (r.ok && "data" in r) this.features = featuresOf(r.data);
+      return r;
+    });
   }
+
+  /** A sign-out or another account: what the old session listed no longer holds. */
+  forgetSession(): void { this.features = null; }
 
   /** The person's own requests to close a finding in a repository (ADR-0222). */
   exceptionRequests(ref: RepoRef, signal?: AbortSignal): Promise<ApiResult<IdeExceptions>> {
@@ -126,7 +139,13 @@ export class IdeApi {
     return this.request({ method: "POST", path: "/api/ide/exception-requests", parse, timeoutMs: TIMEOUT_MS.write, body: { ...refQuery(ref), ...body }, signal, feature: "exceptionRequests" });
   }
 
-  /** Explain a finding in words, by the organisation's own AI provider. Pinned to a contract the platform had not published yet. */
+  /** The AI the repository uses, from its AI inventory (ADR-0221): at most 200 rows, read only. */
+  aiInventory(ref: RepoRef, signal?: AbortSignal): Promise<ApiResult<IdeAiInventory>> {
+    const q = new URLSearchParams(refQuery(ref));
+    return this.request({ method: "GET", path: `/api/ide/ai-inventory?${q}`, parse: aiInventoryData, timeoutMs: TIMEOUT_MS.read, signal, feature: "aiInventory" });
+  }
+
+  /** Explain a finding in words, by the organisation's own AI provider (ADR-0224). The server stops waiting for the provider at 40 s. */
   explain(ref: RepoRef, findingId: string, signal?: AbortSignal): Promise<ApiResult<IdeExplanation>> {
     return this.request({ method: "POST", path: "/api/ide/explain", parse: explainData, timeoutMs: TIMEOUT_MS.explain, body: { findingId, ...refQuery(ref) }, signal, feature: "explain" });
   }
@@ -219,9 +238,6 @@ export function failureOf(status: number, json: unknown, retryHeader?: string, f
     if (status === 404) return fail("door_closed", "This Valystrum server has no editor door: the extension is switched off for the whole server.", { status });
     return fail("unavailable", "Valystrum could not answer just now. The editor keeps the findings it has.", { status });
   }
-  if (e.code === "ai_not_configured" && Object.hasOwn(EXPLAIN_ERROR_STATUS, e.code)) {
-    return fail("not_configured", e.message || "Your organisation has no AI provider set up for this.", { status, retryAfterSec: e.retryAfter });
-  }
   const code = isErrorCode(e.code) ? e.code : undefined;
   const retryAfterSec = e.retryAfter ?? (Number(retryHeader) > 0 ? Number(retryHeader) : undefined);
   const base = { status, code, retryAfterSec };
@@ -233,6 +249,10 @@ export function failureOf(status: number, json: unknown, retryHeader?: string, f
     case "unknown_repository": return fail("unknown_repository", e.message, base);
     case "switched_off": case "not_available": case "not_on_plan": case "suspended": case "network_not_allowed": case "second_factor_required":
       return fail("refused", e.message, base);
+    // ADR-0224: each refusal of Explain has its own sentence, the platform's own, so a person is told what to do about it.
+    case "ai_not_configured": return fail("not_configured", e.message || "Your organisation has no AI provider set up. An owner can set one up under Settings, AI Configuration in Valystrum.", base);
+    case "ai_limit_reached": return fail("ai_limit", e.message || "Your organisation's AI limit is used up for now. An owner can see the limit under Settings, AI Configuration in Valystrum.", base);
+    case "ai_unavailable": return fail("ai_unavailable", e.message || "The AI provider did not answer. Try again in a minute.", base);
     case "paused": case "internal_error": return fail("unavailable", e.message, base);
     // The request itself is wrong, or the finding is not one that can be asked about: the server's own sentence says which.
     case "unknown_finding": case "request_exists": case "finding_not_open":

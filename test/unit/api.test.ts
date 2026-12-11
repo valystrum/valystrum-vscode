@@ -223,6 +223,39 @@ describe("the platform of v0.56.0: the session, the remote, the requests to clos
     assert.equal(t.http.calls[0]!.body, undefined);
   });
 
+  it("keeps the features the session lists, and forgets them on sign-out; an older Valystrum sends none", async () => {
+    const org = { id: "o1", slug: "acme", name: "Acme BV" };
+    const t = setup(() => ok({ organisation: org, features: ["bom", "explain", "later"] }));
+    assert.equal(t.api.features, null, "nothing read yet");
+    await t.api.session();
+    assert.deepEqual(t.api.features, ["bom", "explain"]);
+    t.api.forgetSession();
+    assert.equal(t.api.features, null);
+    const older = setup(() => ok({ organisation: org }));
+    await older.api.session();
+    assert.equal(older.api.features, null);
+  });
+
+  it("reads the AI inventory by the folder's remote, validates it and takes a 404 with no body as an older Valystrum", async () => {
+    const inv = { repository: { id: "r1", fullName: "acme/web" }, items: [{ kind: "model_file", name: "w.pkl", provider: null, review: "unreviewed", format: "pickle" }], truncated: true };
+    const t = setup(() => ok(inv));
+    const r = await t.api.aiInventory({ remote: "https://github.com/acme/web.git" });
+    assert.deepEqual(r.ok && "data" in r ? r.data : null, inv);
+    const u = new URL(t.http.calls[0]!.url);
+    assert.equal(u.pathname, "/api/ide/ai-inventory");
+    assert.equal(u.searchParams.get("remote"), "https://github.com/acme/web.git");
+    assert.equal(t.http.calls[0]!.method, "GET");
+    assert.equal(t.http.calls[0]!.body, undefined);
+    const bad = setup(() => ok({ ...inv, items: [{ ...inv.items[0], review: "maybe" }] }));
+    assert.equal(failure(await bad.api.aiInventory({ repo: "acme/web" })).kind, "unavailable");
+    const old = setup(() => reply(404, ""));
+    assert.equal(failure(await old.api.aiInventory({ repo: "acme/web" })).kind, "feature_unavailable");
+    assert.ok(old.api.unavailable.has("aiInventory"));
+    const unknown = setup(() => refusal(404, "unknown_repository", "Valystrum holds no repository of this name."));
+    assert.equal(failure(await unknown.api.aiInventory({ repo: "acme/web" })).kind, "unknown_repository");
+    assert.ok(!unknown.api.unavailable.has("aiInventory"), "a body that names a code is not 'no such route'");
+  });
+
   it("asks for a repository by the folder's remote, encoded, and never by a typed name", async () => {
     const t = setup(() => ok(findings));
     await t.api.findings({ remote: "https://github.com/acme/web.git" }, "main", undefined);

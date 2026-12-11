@@ -142,6 +142,12 @@ export interface Place { startLine: number; startChar: number; endLine: number; 
  * first position after the range. So the start moves down by one and so does the end, and nothing else: a match of
  * `eval(x)` that starts at column 1 and has endColumn 8 is the range 0 to 7.
  *
+ * The unit of a column is not converted. The platform's SARIF declares `columnKind: "unicodeCodePoints"` while the editor
+ * counts UTF-16 code units, and the scanner's own unit is not documented (it may be bytes). All three agree on a line whose
+ * text before the match has only characters of the Basic Multilingual Plane written in one byte, which is the usual case;
+ * a character outside it (an emoji) or a multi-byte one before the match moves the mark by the difference, and a mark
+ * past the end of the line is clamped. See the open question in the CHANGELOG.
+ *
  * Without a column the whole line (or lines) is marked. An end that would not be after the start is made one character
  * long, so the squiggle is never empty.
  */

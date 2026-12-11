@@ -1,33 +1,28 @@
 /**
  * What the platform added to the editor door after the first three reads, and which of it this server can answer.
  *
- * The bill of materials view, the request to close a finding and Explain are all inside contract version 1: the platform
- * added them additively (ADR-0220 amendments of 2026-12-11, ADR-0222), so the contract header cannot tell an older Valystrum
- * from a newer one. `supports` therefore asks two things: does the server speak a contract at least as new as the feature's
- * (always true for version 1 today, and the check that decides when a feature ever needs version 2), and has a call for it
- * been answered "no such route" yet (an older Valystrum): after one such answer the feature is off for the session and
- * its menus and views are hidden.
- *
- * Explain is pinned to a contract that the platform build had not published when this was written (`POST /api/ide/explain`,
- * `{ findingId, repo? | remote? }` answering `{ explanation, provider, generatedAt }`; 404, 409 `ai_not_configured`, 429).
- * `test/unit/explain.test.ts` holds the extension to that, not to the platform's schema.
+ * The bill of materials view, the request to close a finding, Explain and the AI inventory read are all inside contract
+ * version 1: the platform added them additively (ADR-0220 amendments of 2026-12-11, ADR-0222, ADR-0224), so the contract
+ * header cannot tell an older Valystrum from a newer one. `supports` therefore asks three things: does the server speak a
+ * contract at least as new as the feature's (always true for version 1 today, and the check that decides when a feature
+ * ever needs version 2); does the session's own list of features (`GET /api/ide/session`, `features`) name it, when the
+ * platform sent such a list (a plan or an AI provider can be missing); and has a call for it been answered "no such route"
+ * yet (an older Valystrum, which sends no list): after one such answer the feature is off for the session and its menus and
+ * views are hidden. A missing list means the platform did not say, so the extension probes as it did before.
  */
-import { obj, str, type Infer } from "./validate.ts";
+import type { IdeFeature } from "./contract.ts";
 
-export type Phase2Feature = "bom" | "exceptionRequests" | "explain";
+export type Phase2Feature = "bom" | "exceptionRequests" | "explain" | "aiInventory";
 
-/** The first contract version that carries each feature. All three are in version 1. */
-export const FEATURE_MIN_CONTRACT: Record<Phase2Feature, number> = { bom: 1, exceptionRequests: 1, explain: 1 };
+/** The first contract version that carries each feature. All four are in version 1. */
+export const FEATURE_MIN_CONTRACT: Record<Phase2Feature, number> = { bom: 1, exceptionRequests: 1, explain: 1, aiInventory: 1 };
 
-/** What a server that serves `contract` and has not answered "no such route" for `feature` can do. */
-export function supports(api: { contract(): number | null; unavailable?: ReadonlySet<Phase2Feature> }, feature: Phase2Feature): boolean {
+/** The name the platform gives each feature in the session's `features` list. */
+export const PLATFORM_FEATURE: Record<Phase2Feature, IdeFeature> = { bom: "bom", exceptionRequests: "exceptions", explain: "explain", aiInventory: "ai-inventory" };
+
+/** What a server that serves `contract`, lists `feature` (when it lists any) and has not answered "no such route" for it can do. */
+export function supports(api: { contract(): number | null; unavailable?: ReadonlySet<Phase2Feature>; features?: readonly IdeFeature[] | null }, feature: Phase2Feature): boolean {
   const v = api.contract();
+  if (api.features && !api.features.includes(PLATFORM_FEATURE[feature])) return false;
   return v !== null && v >= FEATURE_MIN_CONTRACT[feature] && !api.unavailable?.has(feature);
 }
-
-/** `POST /api/ide/explain`'s answer (pinned to the brief of v0.56.0, not yet to the platform's schema). */
-export const explainData = obj({ explanation: str, provider: str, generatedAt: str });
-export type IdeExplanation = Infer<typeof explainData>;
-
-/** A refusal code only Explain has (409). Kept apart from the pinned contract's codes until the platform publishes it. */
-export const EXPLAIN_ERROR_STATUS = { ai_not_configured: 409 } as const;

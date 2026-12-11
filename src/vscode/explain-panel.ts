@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { explanationHtml, type ExplainSubject } from "../core/explain.ts";
-import type { IdeExplanation } from "../core/phase2.ts";
+import type { IdeExplanation } from "../core/contract.ts";
 
 export interface ExplainPanel { panel: vscode.WebviewPanel; lastHtml: string }
 

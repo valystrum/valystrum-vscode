@@ -39,7 +39,10 @@ export const LIMITS = {
   branchChars: 255,
   /** The reason of a request to close a finding (ADR-0222). */
   reasonChars: 2000,
-  perMinute: { filesPerPerson: 20, packageChecksPerPerson: 10 },
+  /** The most rows the AI inventory read answers (`truncated` says there are more). */
+  aiInventoryRows: 200,
+  /** An explanation is at most 5 a minute for a person (30 for the organisation), and its request at most 4 kB. */
+  perMinute: { filesPerPerson: 20, packageChecksPerPerson: 10, explainsPerPerson: 5, explainsPerOrganisation: 30 },
 } as const;
 
 /** Timeouts (plan S1): a preview scan answers in about 15 s and the server allows its lane 25 s; a read gets 5 s. */
@@ -63,6 +66,12 @@ export const ERROR_STATUS = {
   request_exists: 409,
   /** ADR-0222: only an open finding can be asked to close. */
   finding_not_open: 422,
+  /** ADR-0224: the organisation has no AI provider for Explain (an owner sets one under Settings, AI Configuration). */
+  ai_not_configured: 409,
+  /** ADR-0224: the organisation's AI limit or the engine's credits are used up. */
+  ai_limit_reached: 402,
+  /** ADR-0224: the AI provider failed, timed out (the server stops waiting at 40 s) or answered no text. */
+  ai_unavailable: 503,
   too_large: 413,
   too_many_files: 422,
   invalid_path: 422,
@@ -148,6 +157,8 @@ const exceptionView = obj({
   kind: oneOf("false_positive", "accepted_risk"),
   reason: str,
   reviewAt: nullable(str),
+  /** ADR-0222 amendment: the date (YYYY-MM-DD) an accepted risk is due for review, where one was set. */
+  acceptedRiskReviewDate: optional(nullable(str)),
   state: oneOf("pending", "approved", "rejected", "withdrawn", "expired"),
   createdAt: str,
   expiresAt: str,
@@ -163,9 +174,50 @@ export const exceptionData = obj({ request: exceptionView });
 export const exceptionsData = obj({ repository: obj({ id: str, fullName: str }), requests: arr(exceptionView), more: num });
 export type IdeExceptions = Infer<typeof exceptionsData>;
 
-/** ADR-0220 amendment of 2026-12-11: the organisation the token belongs to. */
-export const sessionData = obj({ organisation: obj({ id: str, slug: str, name: str }) });
+/**
+ * The features the platform can offer this organisation now (ADR-0220 amendment of 2026-12-11, ADR-0224). The platform
+ * names them "bom", "exceptions" (the request to close a finding), "explain" and "ai-inventory".
+ */
+export const IDE_FEATURES = ["bom", "exceptions", "explain", "ai-inventory"] as const;
+export type IdeFeature = (typeof IDE_FEATURES)[number];
+
+/**
+ * ADR-0220 amendment of 2026-12-11: the organisation the token belongs to, and the features it can use. The platform always
+ * sends `features`; it is optional here because an older Valystrum does not, and then the extension probes as before. A name
+ * this build does not know is read as a string and left out by `featuresOf`, so a later feature never breaks the session.
+ */
+export const sessionData = obj({ organisation: obj({ id: str, slug: str, name: str }), features: optional(arr(str)) });
 export type IdeSession = Infer<typeof sessionData>;
+
+/** The features a session lists that this build knows, or null when the platform did not say (an older Valystrum). */
+export function featuresOf(s: IdeSession): IdeFeature[] | null {
+  return s.features === undefined ? null : IDE_FEATURES.filter((f) => s.features!.includes(f));
+}
+
+/** ADR-0221 read through the door: the repository's AI inventory, ordered by kind then name, at most `aiInventoryRows` (200). Read only. */
+export const aiInventoryData = obj({
+  repository: obj({ id: str, fullName: str }),
+  items: arr(obj({
+    kind: oneOf("sdk", "provider", "model", "model_file", "dataset", "endpoint"),
+    name: str,
+    /** A label for the provider ("Mistral AI"), or null. */
+    provider: nullable(str),
+    review: oneOf("unreviewed", "approved", "dismissed"),
+    /** A model file's format ("safetensors", "pickle"), null for every other kind. */
+    format: nullable(str),
+  })),
+  truncated: bool,
+});
+export type IdeAiInventory = Infer<typeof aiInventoryData>;
+export type IdeAiItem = IdeAiInventory["items"][number];
+
+/**
+ * ADR-0224: `POST /api/ide/explain` with `{ findingId, remote | repo }` (exactly one of the two, nothing else, 4 kB) answers
+ * plain text. `explanation` ends with the platform's own sentence that AI wrote it from what Valystrum holds, not from the
+ * code, and that it may be wrong; `provider` is a label ("Mistral AI, model X", "Valystrum EU AI").
+ */
+export const explainData = obj({ explanation: str, provider: str, generatedAt: str });
+export type IdeExplanation = Infer<typeof explainData>;
 
 /** The `error` of a refusal: `{ ok: false, error: { code, message, retryAfter? } }`. */
 export const refusalError = obj({ code: str, message: str, retryAfter: optional(num) });
