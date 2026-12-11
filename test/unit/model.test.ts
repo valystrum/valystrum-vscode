@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import type { IdeFindings, IdePreviewFinding } from "../../src/core/contract.ts";
 import {
-  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, hoverModel, isQuiet, levelOf, normaliseSeverity, previewFindings, shiftFinding, since,
+  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, END_OF_LINE, hoverModel, isQuiet, levelOf, normaliseSeverity, placeOf, plainLabel, previewFindings, shiftFinding, since,
   type Finding,
 } from "../../src/core/model.ts";
 import { readSnapshot, redactForStorage, toSnapshot } from "../../src/core/cache.ts";
@@ -158,7 +158,7 @@ describe("the hover", () => {
 describe("the offline cache", () => {
   const d = data();
   it("keeps no code: no message and no fix hint of a finding is stored", () => {
-    const s = toSnapshot({ baseUrl: "https://x.test", repo: "acme/web", branch: "main", data: d, now: 5 });
+    const s = toSnapshot({ baseUrl: "https://x.test", remote: "https://x.test/acme/web", repo: "acme/web", branch: "main", data: d, now: 5 });
     const text = JSON.stringify(s);
     assert.ok(!text.includes("req.body.name"), "the message quoted code");
     assert.ok(!text.includes("parameterised query"));
@@ -168,10 +168,10 @@ describe("the offline cache", () => {
     assert.equal(s.data.findings[0]!.line, 10);
   });
   it("reads back what it stored, and nothing else", () => {
-    const stored = JSON.parse(JSON.stringify(toSnapshot({ baseUrl: "https://x.test", repo: "acme/web", branch: null, data: d, now: 5 })));
+    const stored = JSON.parse(JSON.stringify(toSnapshot({ baseUrl: "https://x.test", remote: "https://x.test/acme/web", repo: "acme/web", branch: null, data: d, now: 5 })));
     assert.equal(readSnapshot(stored)?.repo, "acme/web");
     assert.equal(readSnapshot(stored)?.branch, null);
-    for (const bad of [null, 1, "x", {}, { ...stored, v: 2 }, { ...stored, data: { nope: 1 } }, { ...stored, savedAt: "x" }, { ...stored, branch: 3 }]) assert.equal(readSnapshot(bad), null);
+    for (const bad of [null, 1, "x", {}, { ...stored, v: 2 }, { ...stored, data: { nope: 1 } }, { ...stored, savedAt: "x" }, { ...stored, branch: 3 }, { ...stored, remote: undefined }]) assert.equal(readSnapshot(bad), null);
   });
   it("is bounded", () => {
     const many = data({ findings: Array.from({ length: 5000 }, (_, i) => ({ ...d.findings[0]!, line: i + 1 })) });
@@ -180,3 +180,50 @@ describe("the offline cache", () => {
 });
 
 export type { Finding };
+
+describe("where a finding sits in the editor", () => {
+  const at = (line: number, endLine: number | null, column: number | null, endColumn: number | null) => placeOf({ line, endLine, column, endColumn });
+
+  it("moves the platform's 1-based line and column to the editor's 0-based, and the end with them", () => {
+    // `eval(x);` at the start of line 3: the scanner says line 3, column 1, endColumn 8 (the column after the match).
+    assert.deepEqual(at(3, 3, 1, 8), { startLine: 2, startChar: 0, endLine: 2, endChar: 7 });
+    // The same match indented by four: column 5, endColumn 12. The editor's range covers characters 4 to 10.
+    assert.deepEqual(at(3, 3, 5, 12), { startLine: 2, startChar: 4, endLine: 2, endChar: 11 });
+  });
+
+  it("covers exactly the matched text: the selected characters are the match, no more and no less", () => {
+    const line = "    eval(input);";
+    const p = at(1, 1, 5, 17); // 12 characters from column 5: the column after the match is 17
+    assert.equal(line.slice(p.startChar, p.endChar), "eval(input);");
+    const p2 = at(1, 1, 5, 16);
+    assert.equal(line.slice(p2.startChar, p2.endChar), "eval(input)");
+  });
+
+  it("spans lines: the end line is the match's last line and the end column is on that line", () => {
+    assert.deepEqual(at(4, 6, 7, 2), { startLine: 3, startChar: 6, endLine: 5, endChar: 1 });
+  });
+
+  it("marks the whole line when the scanner gave no column, and the lines it spans when it gave an end line", () => {
+    assert.deepEqual(at(5, null, null, null), { startLine: 4, startChar: 0, endLine: 4, endChar: END_OF_LINE });
+    assert.deepEqual(at(5, 7, null, null), { startLine: 4, startChar: 0, endLine: 6, endChar: END_OF_LINE });
+  });
+
+  it("runs to the end of the line when only the end column is missing, and is never empty", () => {
+    assert.deepEqual(at(2, 2, 4, null), { startLine: 1, startChar: 3, endLine: 1, endChar: END_OF_LINE });
+    assert.deepEqual(at(2, 2, 4, 4), { startLine: 1, startChar: 3, endLine: 1, endChar: 4 });
+    assert.deepEqual(at(2, 2, 4, 2), { startLine: 1, startChar: 3, endLine: 1, endChar: 4 });
+  });
+
+  it("never gives a negative line, and an end line before the start is the start line", () => {
+    assert.equal(at(0, null, null, null).startLine, 0);
+    assert.equal(at(5, 2, 1, 3).endLine, 4);
+  });
+});
+
+describe("a label from the server", () => {
+  it("is plain text: no control or formatting characters, collapsed, and cut", () => {
+    assert.equal(plainLabel("  Acme\u202E  BV\n\tGroup\u200B "), "Acme BV Group");
+    assert.equal(plainLabel("x".repeat(100), 10), "xxxxxxxxx…");
+    assert.equal(plainLabel(""), "");
+  });
+});

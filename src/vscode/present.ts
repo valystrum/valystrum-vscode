@@ -6,7 +6,7 @@
 import * as vscode from "vscode";
 import type { Advisory } from "../core/package-checker.ts";
 import { describeAdvisory } from "../core/package-checker.ts";
-import { describeProvenance, hoverModel, levelOf, type Context, type Finding, type Severity } from "../core/model.ts";
+import { describeProvenance, hoverModel, levelOf, placeOf, type Context, type Finding, type Severity } from "../core/model.ts";
 
 const LEVEL: Record<ReturnType<typeof levelOf>, vscode.DiagnosticSeverity> = {
   error: vscode.DiagnosticSeverity.Error, warning: vscode.DiagnosticSeverity.Warning, information: vscode.DiagnosticSeverity.Information,
@@ -23,14 +23,8 @@ export function safeLink(url: string | null | undefined, baseUrl: string | null)
 }
 
 export function findingRange(f: Finding): vscode.Range {
-  const line = Math.max(0, f.line - 1);
-  if (f.column !== null && f.column >= 1) {
-    const endLine = Math.max(line, (f.endLine ?? f.line) - 1);
-    // The scanner counts columns from 1; the editor from 0. An end column the scanner did not give is the end of the line.
-    const endChar = f.endColumn !== null && f.endColumn >= 1 ? f.endColumn - 1 : 10_000;
-    return new vscode.Range(line, f.column - 1, endLine, endLine === line ? Math.max(endChar, f.column) : endChar);
-  }
-  return new vscode.Range(line, 0, Math.max(line, (f.endLine ?? f.line) - 1), 10_000);
+  const p = placeOf(f);
+  return new vscode.Range(p.startLine, p.startChar, p.endLine, p.endChar);
 }
 
 export function toDiagnostic(f: Finding, baseUrl: string | null): vscode.Diagnostic {

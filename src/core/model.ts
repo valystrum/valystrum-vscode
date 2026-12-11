@@ -119,6 +119,41 @@ export function previewFindings(file: { path: string; findings: IdePreviewFindin
   return out;
 }
 
+/** Text from the server (an organisation's name) shown as a label: control and formatting characters removed, spaces collapsed, cut to `max`. */
+export function plainLabel(s: string, max = 60): string {
+  const t = s.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
+// ── Where a finding sits in the editor ───────────────────────────────────────
+
+/** A column past any real line: the editor clamps it to the end of the line. */
+export const END_OF_LINE = 10_000;
+
+export interface Place { startLine: number; startChar: number; endLine: number; endChar: number }
+
+/**
+ * A finding's place as the editor counts it: lines and characters from 0, the end not included.
+ *
+ * The platform passes the scanner's numbers on unchanged (sast/server.py `position`; Opengrep's `start` and `end`), and
+ * they are SARIF's: `line` and `column` count from 1, `endLine` is the last line of the match and `endColumn` is the
+ * column of the first character AFTER it (SARIF 3.30.5 to 3.30.8; the platform's own SARIF output writes them to
+ * `region.startLine/startColumn/endLine/endColumn` as they are). The editor counts from 0, and its range end is also the
+ * first position after the range. So the start moves down by one and so does the end, and nothing else: a match of
+ * `eval(x)` that starts at column 1 and has endColumn 8 is the range 0 to 7.
+ *
+ * Without a column the whole line (or lines) is marked. An end that would not be after the start is made one character
+ * long, so the squiggle is never empty.
+ */
+export function placeOf(f: Pick<Finding, "line" | "endLine" | "column" | "endColumn">): Place {
+  const startLine = Math.max(0, f.line - 1);
+  const endLine = Math.max(startLine, (f.endLine ?? f.line) - 1);
+  if (f.column === null || f.column < 1) return { startLine, startChar: 0, endLine, endChar: END_OF_LINE };
+  const startChar = f.column - 1;
+  const endChar = f.endColumn !== null && f.endColumn >= 1 ? f.endColumn - 1 : END_OF_LINE;
+  return { startLine, startChar, endLine, endChar: endLine === startLine ? Math.max(endChar, startChar + 1) : endChar };
+}
+
 // ── Edits ────────────────────────────────────────────────────────────────────
 
 export interface Edit { startLine: number; startChar: number; endLine: number; endChar: number; text: string }
