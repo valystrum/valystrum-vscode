@@ -7,6 +7,7 @@
 import type { ApiResult, Failure } from "./api.ts";
 import type { ExceptionRequestBody, IdeException, IdeExceptions, RepoRef } from "./contract.ts";
 import { LIMITS } from "./contract.ts";
+import { plainLabel } from "./model.ts";
 
 export type ExceptionKind = IdeException["kind"];
 
@@ -45,7 +46,17 @@ export interface RequestView {
   answers: string[];
 }
 
+/** The review date the approvers set for an accepted risk (YYYY-MM-DD), where one is set: shown as the platform sent it. The requester's own suggestion is `reviewAt`. */
+function reviewSentence(r: IdeException): string {
+  return r.acceptedRiskReviewDate ? ` The approvers set its review date to ${plainLabel(r.acceptedRiskReviewDate, 10)}.` : "";
+}
+
 export function describeRequest(r: IdeException): RequestView {
+  const v = describeState(r);
+  return { ...v, detail: `${v.detail}${reviewSentence(r)}` };
+}
+
+function describeState(r: IdeException): RequestView {
   const answers = r.decisions.map((d) => `${d.by ?? "An assessor"} ${d.outcome === "approve" ? "approved" : "rejected"}${d.note.trim() ? `: ${d.note.trim()}` : "."}`);
   switch (r.state) {
     case "pending": {

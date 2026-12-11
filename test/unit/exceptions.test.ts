@@ -32,6 +32,13 @@ describe("what a request says", () => {
     assert.match(describeRequest(req({ approvalsLeft: 2, kind: "accepted_risk", needsSecond: true })).detail, /Waiting for 2 more approvals from an assessor\. It ends on 2027-01-10/);
     assert.match(describeRequest(req({ approvalsLeft: 1 })).detail, /Waiting for 1 more approval from/);
   });
+  it("shows the review date the approvers set, wherever it is set, and nothing when it is not", () => {
+    const set = { kind: "accepted_risk", acceptedRiskReviewDate: "2027-06-11" } as const;
+    assert.match(describeRequest(req({ ...set, state: "approved" })).detail, /The finding is closed as an accepted risk\. The approvers set its review date to 2027-06-11\.$/);
+    assert.match(describeRequest(req({ ...set, approvalsLeft: 1 })).detail, /2027-06-11\.$/, "a waiting request after the first approver");
+    for (const none of [undefined, null]) assert.doesNotMatch(describeRequest(req({ kind: "accepted_risk", state: "approved", acceptedRiskReviewDate: none })).detail, /review date/);
+    assert.doesNotMatch(describeRequest(req({ state: "approved", acceptedRiskReviewDate: "\u202e2027" })).detail, /\u202e/, "text from the server is cleaned as a label");
+  });
   it("carries the assessors' answers, by name and with their note", () => {
     const v = describeRequest(req({ state: "rejected", decisions: [{ outcome: "reject", by: "Dana Assessor", note: "This one is real.", at: "2026-12-12T09:00:00.000Z" }] }));
     assert.equal(v.label, "Rejected");
