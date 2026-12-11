@@ -14,6 +14,8 @@ release, listed in [CHANGELOG.md](CHANGELOG.md).
 
 - It does nothing in a workspace that is not trusted.
 - It sends source code only to your Valystrum's check endpoint, only for a file you saved or asked it to scan, and never a file that is a secret by its name.
+- It never sends a user name or password from a git remote's address, and sends nothing at all for a remote that carries a password or token.
+- It never decides anything in Valystrum. It can send one thing, a request to close a finding with the person's reason, which an assessor decides in Valystrum. It shows an AI provider's explanation as plain text only: no markup, no link, no script.
 - It keeps its tokens only in the editor's secret storage, and never writes a token or a file's content to a log.
 - It runs no program, executes no shell command and evaluates no code. Its address setting cannot be set by a workspace, so a repository cannot point it at another server.
 - It collects no telemetry.

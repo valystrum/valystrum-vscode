@@ -11,11 +11,14 @@ Only to your Valystrum (the address in `valystrum.serverUrl`), only after you ha
 
 | What | Why | Kept by Valystrum? |
 |---|---|---|
-| The name of the repository and branch that is open | To read the findings Valystrum already holds for it | No |
+| The repository that is open, by the address of its git remote (without a user name or password), and the branch | To find the repository in your organisation and read the findings Valystrum already holds for it | No |
 | The files a person saves: at most five at a time, each at most 512,000 bytes | To check them against the same rules your pipeline's scan uses | No |
 | The names and versions of the packages in a manifest | To say which are vulnerable. No code is sent for this | No |
+| A request to close a finding: the finding, whether it is a false positive or an accepted risk, and the person's reason in their own words | To ask an assessor to decide it | Yes: it is a request in Valystrum that the assessors see, and it is in the audit log |
 
-Every request also carries the contract version it speaks (`Valystrum-Ide-Contract: 1`), the name and version of the extension (`Valystrum-Ide-Client: valystrum-vscode/<version>`) and your access token. Signing in sends the name the editor is registered under ("Valystrum for VS Code") and the usual OAuth exchange; nothing about your machine.
+Explain (an AI provider's explanation of a finding) sends the finding's identity and the remote, and nothing of the file. The extension keeps no explanation. What Valystrum keeps of the call is in the help centre.
+
+Every request also carries the contract version it speaks (`Valystrum-Ide-Contract: 1`), the name and version of the extension (`Valystrum-Ide-Client: valystrum-vscode/<version>`) and your access token. Signing in sends the name the editor is registered under ("Editor extension", with the editor's name when it is a known one, for example "Editor extension (VS Code)": Valystrum does not allow another program to register under its own name) and the usual OAuth exchange; nothing about your machine. Valystrum's approval page says "Unverified application" for it, because the address the answer goes to is a program on your own computer; that is expected.
 
 Which files go, and when:
 
@@ -23,7 +26,7 @@ Which files go, and when:
 - **Valystrum: Scan this file** sends the open file as it is in the editor now, saved or not. **Valystrum: Scan changed files** sends the files git says changed, at most 25, five to a request.
 - Package names and versions are read from a manifest or lock file when you open it or save it. The answer is remembered in memory for six hours.
 
-The repository name is taken from the folder's git remote and tried in the spellings the platform may know it by (for example `owner/repo`, or for Azure DevOps `project/repo`). The branch is the checked-out branch.
+The repository is found by the folder's git remote, sent as `remote=` (an https or ssh address, any provider); Valystrum works out the repository in your organisation. **The user name and password of the remote never leave your machine**: the extension sends `https://host/path` and nothing else (no user name, no port, no query). The address travels in a query string, which proxies and edges log, so this is done before anything is sent. A remote that carries a password or a token in its address is not sent at all: the extension says so in the side panel and reads nothing for that folder until you take the credentials out of the remote (`git remote set-url origin https://host/owner/repo.git`). The branch is the checked-out branch.
 
 ## What happens to a saved file
 
@@ -55,11 +58,11 @@ You can see and end every connection under **Settings**, **Editor extension** in
 |---|---|---|
 | The access and refresh tokens | The editor's secret storage (the operating system's keychain) | Never in a setting, a file or a log. **Sign out** ends the connection on the server and deletes them. |
 | The editor's registration with Valystrum (a client id) | The editor's global state | Not a secret. Registering again is harmless. |
-| The last findings read for a repository | The editor's workspace storage | So findings stay visible when Valystrum cannot be reached, with the time they were read. Stored **without** the finding's message and fix text, so no line of code that a message quotes is kept. Kept for the repository and branch they were read for, and dropped when you sign out. |
+| The last findings read for a repository | The editor's workspace storage | So findings stay visible when Valystrum cannot be reached, with the time they were read. Stored **without** the finding's message and fix text, so no line of code that a message quotes is kept. Kept with the remote (no user name or password) and the branch they were read for, and dropped when you sign out. |
 | A note that the beta wording was shown | The editor's global state | |
 
-There is no telemetry, and the extension writes no log that holds a token or a file's content.
+Your requests to close findings, an explanation, the bill of materials and the organisation's name are read from Valystrum when needed and are kept in memory only. There is no telemetry, and the extension writes no log that holds a token or a file's content.
 
 ## Who the extension reads as
 
-A connected editor reads your organisation as the person who connected it: read-only, and only what that person can read. It cannot change anything in Valystrum. A connection needs the person's own approval in Valystrum and an account with a second factor, and it reads only the organisation it was approved for. Access tokens last 15 minutes and are renewed in the background; a connection ends after 30 days without use and after 90 days at most.
+A connected editor reads your organisation as the person who connected it: only what that person can read. It changes one thing in Valystrum: it can send a request to close a finding, as the person could from the finding's page. It can never decide, approve, reject or withdraw a request, close a finding or change anything else. A connection needs the person's own approval in Valystrum and an account with a second factor, and it reads only the organisation it was approved for. Access tokens last 15 minutes and are renewed in the background; a connection ends after 30 days without use and after 90 days at most.

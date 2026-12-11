@@ -1,26 +1,33 @@
 # Valystrum for VS Code
 
-See your organisation's Valystrum findings in the editor: what your pipeline's last scan found in a file, what a check of the file you just saved finds, and which packages in a manifest are vulnerable. Every finding comes with what Valystrum knows about it: the asset, whether it faces the internet, its attack paths, the control it touches, its deadline and its status.
+See your organisation's Valystrum findings in the editor: what your pipeline's last scan found in a file, what a check of the file you just saved finds, and which packages in a manifest are vulnerable. Every finding comes with what Valystrum knows about it: the asset, whether it faces the internet, its attack paths, the control it touches, its deadline and its status. From a finding you can ask an assessor to close it as a false positive or an accepted risk, and ask your organisation's AI provider to explain it. The extension only asks and reads: it never decides anything in Valystrum.
 
 > **Note**
 > The editor extension is in beta: it may change, a check of a saved file answers in about 15 seconds, and what a check finds is shown in the editor and is not a record in Valystrum. A saved file is checked in memory and is not stored.
 >
 > This extension is not published yet. Until it is, there is nothing to install from a marketplace: you can build the package yourself (see [Build it](#build-it)).
 
-The extension talks to the editor door of the Valystrum platform (`/api/ide`, contract version 1). It needs a Valystrum organisation on a plan with the Dev Pipeline (Gold or Enterprise) where an owner has left **Settings**, **Editor extension** on. The platform side is described in the help centre: [Switch the editor extension on or off](https://help.valystrum.io/developers/switch-on-the-editor-extension/), [What the editor extension sends and what is kept](https://help.valystrum.io/developers/what-the-extension-sends-and-stores/) and [See and end editor connections](https://help.valystrum.io/developers/see-and-end-editor-connections/).
+The extension talks to the editor door of the Valystrum platform (`/api/ide`, contract version 1). The bill of materials view, the request to close a finding and Explain are inside that contract; an older Valystrum that does not have them answers "no such route" and the extension hides them and says so. It needs a Valystrum organisation on a plan with the Dev Pipeline (Gold or Enterprise) where an owner has left **Settings**, **Editor extension** on. The platform side is described in the help centre: [Switch the editor extension on or off](https://help.valystrum.io/developers/switch-on-the-editor-extension/), [What the editor extension sends and what is kept](https://help.valystrum.io/developers/what-the-extension-sends-and-stores/) and [See and end editor connections](https://help.valystrum.io/developers/see-and-end-editor-connections/).
 
 ## What it does
 
-- **Sign in** from the editor. Your browser opens on Valystrum's approval page, you approve the connection as yourself, and the editor receives a short-lived token. **Valystrum: Choose organisation** sets which organisation the browser signs in to when you belong to several.
-- **Finds the repository** from the folder's git remote (GitHub, GitLab with subgroups, Azure DevOps and Bitbucket; https or ssh, with or without `.git`, with ports). If Valystrum does not know the repository, the side panel says so and links to [how to connect CI with a repository](https://help.valystrum.io/api/connect-ci-with-a-repository-key/).
+- **Sign in** from the editor. Your browser opens on Valystrum's approval page, you approve the connection as yourself, and the editor receives a short-lived token. **Valystrum: Choose organisation** sets which organisation the browser signs in to when you belong to several. The status bar and the side panel say which organisation you are connected to.
+- **Finds the repository** from the folder's git remote, sent to Valystrum as `remote=` (GitHub, GitLab with subgroups, Azure DevOps, Bitbucket and others; https or ssh, with or without `.git`, with ports): Valystrum works out which repository it is, in your organisation only. A user name or password in the remote is never sent: the extension sends `https://host/owner/repo` and nothing else. A remote that carries a password or token in its address is not sent at all, and the side panel says how to clean it. If Valystrum does not know the repository, the side panel says so and links to [how to connect CI with a repository](https://help.valystrum.io/api/connect-ci-with-a-repository-key/).
 - **Findings in the code**: critical and high are errors, medium are warnings, low are information. Each says where it comes from, for example "last CI scan, commit abc1234" or "checked from your saved file". A finding stays on its line while you edit above it, and is marked as moved when you edit the line itself.
 - **Hover** shows the asset, whether it faces the internet, its attack paths, the control, the deadline, the status and the reason for it, and **Open in Valystrum**.
 - **Checks a file when you save it** (after a short pause, never while you type), and has **Valystrum: Scan this file** and **Valystrum: Scan changed files** for when you want it now.
 - **Vulnerable packages** are underlined in manifests and lock files (npm, Yarn, pnpm, pip, Poetry, uv, Cargo, Go, Bundler, Composer, Maven, NuGet) with the fixed version, whether the vulnerability is known to be exploited, its EPSS score and licence verdicts.
 - **Side panel** of findings by severity, and a **status bar** that says signed in, checking, delayed, offline or update needed.
+- **Bill of materials** view: the repository's packages with a known vulnerability, grouped by ecosystem, with advisories, the fixed version, whether it is known to be exploited and the licence verdict, read from the last CI scan. It is read only. The AI inventory is in Valystrum; this Valystrum does not offer it to the editor yet, and the view says so.
+- **Ask to close this finding** (from a finding in the side panel, the lightbulb on a marked line, or the command palette): choose a false positive or an accepted risk, write your reason (required, up to 2,000 characters, your own words, no code), and send one request. The side panel then lists your requests as waiting, decided or withdrawn, with each assessor's answer. Only an assessor decides, in Valystrum: the extension has no way to approve, reject or withdraw.
+- **Explain this finding**: your organisation's AI provider explains what the finding means, in plain text in a read-only panel marked "Generated by your organisation's AI provider and may be wrong". It needs an AI provider set up for your organisation, and it sends only the finding's identity, never code.
 - **Add Valystrum to the editor's AI assistant** registers Valystrum's MCP server in one click, where your editor supports it.
 
 The extension never blocks typing or saving. A check runs in the background, one at a time. If Valystrum is slow or busy it says "scan delayed" and tries again after a growing pause (2 seconds, doubling, up to 60). When Valystrum cannot be reached, the findings from the last read stay on screen and the status bar says since when.
+
+## Signing in
+
+**Valystrum: Sign in** registers the editor with Valystrum under a neutral name, "Editor extension" (with the editor's name when it is a known one, for example "Editor extension (VS Code)"): Valystrum does not allow another program to register under its own name. Then it opens your browser on the approval page. **The page says "Unverified application"**: that is expected, because the address the answer goes to is a program running on your own computer, which Valystrum cannot verify. Continue only if you started the sign-in a moment ago. The approval page says what the editor will read, that it can send a request to close a finding, and which organisation you approve it for.
 
 ## What it sends and what it stores
 
@@ -28,11 +35,18 @@ The first table has the same words as the help centre article [What the editor e
 
 | What | Why | Kept? |
 |---|---|---|
-| The name of the repository and branch that is open | To read the findings Valystrum already holds for it | No |
+| The repository that is open, by the address of its git remote (without a user name or password), and the branch | To find the repository in your organisation and read the findings Valystrum already holds for it | No |
 | The files a person saves: at most five at a time, each at most 512,000 bytes | To check them against the same rules your pipeline's scan uses | No |
 | The names and versions of the packages in a manifest | To say which are vulnerable. No code is sent for this | No |
+| A request to close a finding: the finding, whether it is a false positive or an accepted risk, and the person's reason in their own words | To ask an assessor to decide it | Yes: it is a request in Valystrum that the assessors see, and it is in the audit log |
+
+Explain sends the finding's identity and the remote, and nothing of the file. The extension keeps no explanation.
+
+Every request carries the header `Valystrum-Ide-Contract: 1` and `Valystrum-Ide-Client: valystrum-vscode/<version>` (the extension's own name and version, nothing about your machine), and your access token. **Valystrum: Scan changed files** sends the files git says changed, at most 25, five to a request. Your own unsaved buffer is sent only when you ask for **Valystrum: Scan this file**: the file as it is in the editor now.
 
 A saved file is held in memory while it is checked, and then it is gone. A file that is a secret by its name (`.env`, keys and certificates, `.npmrc`, kubeconfig, Terraform state and variable files) is never read or sent: the extension leaves it out, and Valystrum refuses it too. Files that git ignores, files in excluded folders, empty, binary, generated and oversized files, and files of languages without rules are not sent either.
+
+Kept on your machine: your access and refresh tokens in the editor's secret storage (the operating system's keychain), never in a setting, a file or a log; the editor's registration (a client id, not a secret); and a snapshot of the last findings read for the repository, in the editor's workspace storage, so they stay visible when Valystrum cannot be reached. The snapshot holds rule, severity, file, line, status and context, and no message or fix text (a rule's message can quote code), and the git remote it was read for without any user name or password. It is dropped when you sign out. Your requests to close findings and the organisation's name are read from Valystrum when needed and not stored.
 
 There is no telemetry. The extension sends nothing anywhere except to your own Valystrum, and only after you have signed in. In a workspace you have not trusted it does nothing at all.
 

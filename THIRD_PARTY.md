@@ -16,6 +16,10 @@ Each is pinned to an exact version in `package.json`, and `package-lock.json` is
 | @vscode/test-electron | 3.1.0 | MIT | Starting a real VS Code for the extension host tests |
 | @vscode/vsce | 4.1.1 | MIT | Packaging the `.vsix` |
 
+## The icon
+
+`media/icon.png` is drawn by `scripts/make-icon.mjs`, which uses nothing but Node's own `zlib`, from Valystrum's own mark (the "V" of two strokes on the dark tile of the app icon). The mark is Valystrum's, not a third party's.
+
 ## Used only in the publish workflow
 
 | Tool | Version | Licence | Used for |
