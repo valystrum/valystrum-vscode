@@ -22,6 +22,9 @@
     "network_not_allowed": 403,
     "second_factor_required": 403,
     "unknown_repository": 404,
+    "unknown_finding": 404,
+    "request_exists": 409,
+    "finding_not_open": 422,
     "too_large": 413,
     "too_many_files": 422,
     "invalid_path": 422,
@@ -40,7 +43,9 @@
     "packages": 500,
     "pathChars": 1024,
     "repoChars": 300,
+    "remoteChars": 500,
     "branchChars": 255,
+    "reasonChars": 2000,
     "perMinute": {
       "address": 300,
       "connection": 120,
@@ -53,6 +58,7 @@
     "GET /api/ide/findings": {
       "query": [
         "repo",
+        "remote",
         "branch"
       ],
       "etag": true,
@@ -869,6 +875,389 @@
         "required": [
           "vulnerable",
           "unanswered"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "POST /api/ide/exception-requests": {
+      "body": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repo": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "remote": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "findingId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "false_positive",
+              "accepted_risk"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "reviewAt": {
+            "type": "string",
+            "maxLength": 10
+          }
+        },
+        "required": [
+          "findingId",
+          "kind",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "request": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "findingId": {
+                "type": "string"
+              },
+              "finding": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "number": {
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      },
+                      "status": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "number",
+                      "status",
+                      "url"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "false_positive",
+                  "accepted_risk"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              },
+              "reviewAt": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "pending",
+                  "approved",
+                  "rejected",
+                  "withdrawn",
+                  "expired"
+                ]
+              },
+              "createdAt": {
+                "type": "string"
+              },
+              "expiresAt": {
+                "type": "string"
+              },
+              "needsSecond": {
+                "type": "boolean"
+              },
+              "approvalsLeft": {
+                "type": "number"
+              },
+              "decisions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "approve",
+                        "reject"
+                      ]
+                    },
+                    "by": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "note": {
+                      "type": "string"
+                    },
+                    "at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "outcome",
+                    "by",
+                    "note",
+                    "at"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "id",
+              "findingId",
+              "finding",
+              "kind",
+              "reason",
+              "reviewAt",
+              "state",
+              "createdAt",
+              "expiresAt",
+              "needsSecond",
+              "approvalsLeft",
+              "decisions"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "request"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "GET /api/ide/exception-requests": {
+      "query": [
+        "repo",
+        "remote"
+      ],
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repository": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "fullName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "fullName"
+            ],
+            "additionalProperties": false
+          },
+          "requests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "findingId": {
+                  "type": "string"
+                },
+                "finding": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "number": {
+                          "type": [
+                            "number",
+                            "null"
+                          ]
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "url": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "number",
+                        "status",
+                        "url"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "false_positive",
+                    "accepted_risk"
+                  ]
+                },
+                "reason": {
+                  "type": "string"
+                },
+                "reviewAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "approved",
+                    "rejected",
+                    "withdrawn",
+                    "expired"
+                  ]
+                },
+                "createdAt": {
+                  "type": "string"
+                },
+                "expiresAt": {
+                  "type": "string"
+                },
+                "needsSecond": {
+                  "type": "boolean"
+                },
+                "approvalsLeft": {
+                  "type": "number"
+                },
+                "decisions": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "outcome": {
+                        "type": "string",
+                        "enum": [
+                          "approve",
+                          "reject"
+                        ]
+                      },
+                      "by": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "note": {
+                        "type": "string"
+                      },
+                      "at": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "outcome",
+                      "by",
+                      "note",
+                      "at"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "id",
+                "findingId",
+                "finding",
+                "kind",
+                "reason",
+                "reviewAt",
+                "state",
+                "createdAt",
+                "expiresAt",
+                "needsSecond",
+                "approvalsLeft",
+                "decisions"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "more": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "repository",
+          "requests",
+          "more"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "GET /api/ide/session": {
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "organisation": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "slug": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "slug",
+              "name"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "organisation"
         ],
         "additionalProperties": false
       }

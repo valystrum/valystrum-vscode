@@ -14,7 +14,7 @@ export const HEADER_CONTRACT = "Valystrum-Ide-Contract";
 export const HEADER_SUPPORTED = "Valystrum-Ide-Contract-Supported";
 export const HEADER_CLIENT = "Valystrum-Ide-Client";
 
-/** The client name in the optional client header and the OAuth registration. */
+/** The name in the optional client header (`<name>/<semver>`). The OAuth registration uses another, neutral name (oauth.ts: clientNameFor). */
 export const CLIENT_NAME = "valystrum-vscode";
 
 /**
@@ -34,12 +34,16 @@ export const LIMITS = {
   packages: 500,
   pathChars: 1024,
   repoChars: 300,
+  /** A git remote's address as `remote=` carries it. The extension strips the user name and password before it sends one. */
+  remoteChars: 500,
   branchChars: 255,
+  /** The reason of a request to close a finding (ADR-0222). */
+  reasonChars: 2000,
   perMinute: { filesPerPerson: 20, packageChecksPerPerson: 10 },
 } as const;
 
 /** Timeouts (plan S1): a preview scan answers in about 15 s and the server allows its lane 25 s; a read gets 5 s. */
-export const TIMEOUT_MS = { scan: 25_000, read: 5_000 } as const;
+export const TIMEOUT_MS = { scan: 25_000, read: 5_000, write: 10_000, explain: 45_000 } as const;
 
 /** Every refusal code the contract names, with its HTTP status. */
 export const ERROR_STATUS = {
@@ -53,6 +57,12 @@ export const ERROR_STATUS = {
   network_not_allowed: 403,
   second_factor_required: 403,
   unknown_repository: 404,
+  /** ADR-0222: the finding is not a finding of that repository in this organisation. */
+  unknown_finding: 404,
+  /** ADR-0222: a request of this kind already waits for the finding. */
+  request_exists: 409,
+  /** ADR-0222: only an open finding can be asked to close. */
+  finding_not_open: 422,
   too_large: 413,
   too_many_files: 422,
   invalid_path: 422,
@@ -131,9 +141,38 @@ export const packagesData = obj({
 });
 export type IdePackages = Infer<typeof packagesData>;
 
+const exceptionView = obj({
+  id: str,
+  findingId: str,
+  finding: nullable(obj({ number: nullable(num), status: str, url: str })),
+  kind: oneOf("false_positive", "accepted_risk"),
+  reason: str,
+  reviewAt: nullable(str),
+  state: oneOf("pending", "approved", "rejected", "withdrawn", "expired"),
+  createdAt: str,
+  expiresAt: str,
+  needsSecond: bool,
+  approvalsLeft: num,
+  decisions: arr(obj({ outcome: oneOf("approve", "reject"), by: nullable(str), note: str, at: str })),
+});
+export type IdeException = Infer<typeof exceptionView>;
+
+/** ADR-0222: the answer to a request. */
+export const exceptionData = obj({ request: exceptionView });
+/** ADR-0222: the person's own requests of one repository, newest first, at most 100, `more` counting the rest. */
+export const exceptionsData = obj({ repository: obj({ id: str, fullName: str }), requests: arr(exceptionView), more: num });
+export type IdeExceptions = Infer<typeof exceptionsData>;
+
+/** ADR-0220 amendment of 2026-12-11: the organisation the token belongs to. */
+export const sessionData = obj({ organisation: obj({ id: str, slug: str, name: str }) });
+export type IdeSession = Infer<typeof sessionData>;
+
 /** The `error` of a refusal: `{ ok: false, error: { code, message, retryAfter? } }`. */
 export const refusalError = obj({ code: str, message: str, retryAfter: optional(num) });
 
 /** Request bodies. */
 export interface ScanRequest { repo: string; branch?: string; files: Array<{ path: string; content: string }> }
+/** The repository a read names: by the folder's git remote (the extension's way) or by name. Exactly one. */
+export type RepoRef = { remote: string } | { repo: string };
+export interface ExceptionRequestBody { findingId: string; kind: "false_positive" | "accepted_risk"; reason: string }
 export interface PackagesRequest { packages: Array<{ ecosystem: string; name: string; version: string }> }

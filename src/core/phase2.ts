@@ -1,49 +1,33 @@
 /**
- * Phase 2 seams. The platform's bill of materials and exception request endpoints do not exist yet, so nothing here
- * makes a request: these are the places a later wave plugs them in, and the feature check that keeps their view
- * hidden until the server says it can answer.
+ * What the platform added to the editor door after the first three reads, and which of it this server can answer.
  *
- * The check is the contract version header. The server lists every version it serves in `Valystrum-Ide-Contract-Supported`;
- * a feature that needs a newer contract than the extension and the server both speak is simply unavailable. When the
- * platform ships contract 2, add its version to SPEAKS (contract.ts), fill in the two interfaces below, and the
- * view container `valystrum.bom` (package.json, `when: valystrum.bomAvailable`) appears.
+ * The bill of materials view, the request to close a finding and Explain are all inside contract version 1: the platform
+ * added them additively (ADR-0220 amendments of 2026-12-11, ADR-0222), so the contract header cannot tell an older Valystrum
+ * from a newer one. `supports` therefore asks two things: does the server speak a contract at least as new as the feature's
+ * (always true for version 1 today, and the check that decides when a feature ever needs version 2), and has a call for it
+ * been answered "no such route" yet (an older Valystrum): after one such answer the feature is off for the session and
+ * its menus and views are hidden.
+ *
+ * Explain is pinned to a contract that the platform build had not published when this was written (`POST /api/ide/explain`,
+ * `{ findingId, repo? | remote? }` answering `{ explanation, provider, generatedAt }`; 404, 409 `ai_not_configured`, 429).
+ * `test/unit/explain.test.ts` holds the extension to that, not to the platform's schema.
  */
-import type { IdeApi } from "./api.ts";
+import { obj, str, type Infer } from "./validate.ts";
 
-export type Phase2Feature = "billOfMaterials" | "exceptionRequests";
+export type Phase2Feature = "bom" | "exceptionRequests" | "explain";
 
-/** The first contract version that carries each feature. Phase 2 is not in version 1. */
-export const FEATURE_MIN_CONTRACT: Record<Phase2Feature, number> = { billOfMaterials: 2, exceptionRequests: 2 };
+/** The first contract version that carries each feature. All three are in version 1. */
+export const FEATURE_MIN_CONTRACT: Record<Phase2Feature, number> = { bom: 1, exceptionRequests: 1, explain: 1 };
 
-export function supports(api: Pick<IdeApi, "contract">, feature: Phase2Feature): boolean {
+/** What a server that serves `contract` and has not answered "no such route" for `feature` can do. */
+export function supports(api: { contract(): number | null; unavailable?: ReadonlySet<Phase2Feature> }, feature: Phase2Feature): boolean {
   const v = api.contract();
-  return v !== null && v >= FEATURE_MIN_CONTRACT[feature];
+  return v !== null && v >= FEATURE_MIN_CONTRACT[feature] && !api.unavailable?.has(feature);
 }
 
-/** Thrown by a seam that is called before the platform has the endpoint. A caller checks `supports` first. */
-export class NotAvailable extends Error {
-  readonly feature: Phase2Feature;
-  constructor(feature: Phase2Feature) {
-    super(`${feature} needs a newer Valystrum than this one`);
-    this.name = "NotAvailable";
-    this.feature = feature;
-  }
-}
+/** `POST /api/ide/explain`'s answer (pinned to the brief of v0.56.0, not yet to the platform's schema). */
+export const explainData = obj({ explanation: str, provider: str, generatedAt: str });
+export type IdeExplanation = Infer<typeof explainData>;
 
-/** The bill of materials of a repository (AI and cryptography inventories). Shape to be fixed with the platform's contract 2. */
-export interface BillOfMaterialsApi {
-  read(repo: string, branch: string | null, signal?: AbortSignal): Promise<unknown>;
-}
-
-/** A request to mark a finding a false positive or accept its risk. The editor asks; an assessor decides in Valystrum. */
-export interface ExceptionRequestApi {
-  request(p: { findingId: string; kind: "false_positive" | "accepted_risk"; reason: string }, signal?: AbortSignal): Promise<unknown>;
-}
-
-/** The seams, not yet wired: they refuse, whatever the server says, until the endpoints are written in. */
-export function phase2(): { billOfMaterials: BillOfMaterialsApi; exceptionRequests: ExceptionRequestApi } {
-  return {
-    billOfMaterials: { read: async () => { throw new NotAvailable("billOfMaterials"); } },
-    exceptionRequests: { request: async () => { throw new NotAvailable("exceptionRequests"); } },
-  };
-}
+/** A refusal code only Explain has (409). Kept apart from the pinned contract's codes until the platform publishes it. */
+export const EXPLAIN_ERROR_STATUS = { ai_not_configured: 409 } as const;

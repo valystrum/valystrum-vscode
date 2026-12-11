@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   ERROR_STATUS, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, IDE_BETA, IDE_PRIVACY, LIMITS, SPEAKS, TIMEOUT_MS,
-  findingsData, packagesData, scanData,
+  exceptionData, exceptionsData, findingsData, packagesData, scanData, sessionData,
 } from "../../src/core/contract.ts";
 import { propertyNames, ShapeError } from "../../src/core/validate.ts";
 import { sample, schemaProperties } from "./helpers.ts";
@@ -48,6 +48,8 @@ describe("the pinned platform contract", () => {
     assert.equal(LIMITS.pathChars, l["pathChars"]);
     assert.equal(LIMITS.repoChars, l["repoChars"]);
     assert.equal(LIMITS.branchChars, l["branchChars"]);
+    assert.equal(LIMITS.remoteChars, l["remoteChars"]);
+    assert.equal(LIMITS.reasonChars, l["reasonChars"]);
     const pm = l["perMinute"] as unknown as Record<string, number>;
     assert.equal(LIMITS.perMinute.filesPerPerson, pm["filesPerPerson"]);
     assert.equal(LIMITS.perMinute.packageChecksPerPerson, pm["packageChecksPerPerson"]);
@@ -58,7 +60,10 @@ describe("the pinned platform contract", () => {
     assert.equal(TIMEOUT_MS.read, 5_000);
   });
 
-  const endpoints: Array<[string, string, typeof findingsData | typeof scanData | typeof packagesData]> = [
+  const endpoints: Array<[string, string, typeof findingsData | typeof scanData | typeof packagesData | typeof sessionData | typeof exceptionsData | typeof exceptionData]> = [
+    ["GET /api/ide/session", "session", sessionData],
+    ["GET /api/ide/exception-requests", "exception requests (the list)", exceptionsData],
+    ["POST /api/ide/exception-requests", "exception requests (a request)", exceptionData],
     ["GET /api/ide/findings", "findings", findingsData],
     ["POST /api/ide/scan", "scan", scanData],
     ["POST /api/ide/packages/check", "packages", packagesData],
@@ -94,6 +99,21 @@ describe("the pinned platform contract", () => {
     assert.deepEqual(Object.keys(files.properties).sort(), ["content", "path"]);
     const pk = (pinned.endpoints["POST /api/ide/packages/check"]!.body!["properties"] as Record<string, { items: { properties: object } }>)["packages"]!.items;
     assert.deepEqual(Object.keys(pk.properties).sort(), ["ecosystem", "name", "version"]);
+    const ask = pinned.endpoints["POST /api/ide/exception-requests"]!.body!;
+    assert.deepEqual(Object.keys(ask["properties"] as object).sort(), ["findingId", "kind", "reason", "remote", "repo", "reviewAt"]);
+    assert.deepEqual((ask["required"] as string[]).sort(), ["findingId", "kind", "reason"]);
+    assert.deepEqual((ask["properties"] as Record<string, { enum: string[] }>)["kind"]!.enum, ["false_positive", "accepted_risk"]);
+  });
+
+  it("names no endpoint that decides, approves, rejects or withdraws a request: the editor only asks", () => {
+    for (const key of Object.keys(pinned.endpoints)) assert.doesNotMatch(key, /decide|approve|reject|withdraw|apply/i, key);
+    assert.deepEqual(Object.keys(pinned.endpoints).filter((k) => k.includes("exception-requests")).sort(), ["GET /api/ide/exception-requests", "POST /api/ide/exception-requests"]);
+  });
+
+  it("takes the scan's repo by name alone (a scan is sent once the repository is known), and the reads by repo or remote", () => {
+    assert.deepEqual(Object.keys(pinned.endpoints["POST /api/ide/scan"]!.body!["properties"] as object).sort(), ["branch", "files", "repo"]);
+    const q = (pinned.endpoints["GET /api/ide/findings"] as unknown as { query: string[] }).query;
+    assert.deepEqual([...q].sort(), ["branch", "remote", "repo"]);
   });
 });
 

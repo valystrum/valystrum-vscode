@@ -5,9 +5,10 @@
  */
 import { HttpFailure, type Http } from "./http.ts";
 import {
-  HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, findingsData, isErrorCode, packagesData, refusalError, scanData,
-  type ErrorCode, type IdeFindings, type IdePackages, type IdeScan, type PackagesRequest, type ScanRequest,
+  CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, exceptionData, exceptionsData, findingsData, isErrorCode, packagesData, refusalError, scanData, sessionData,
+  type ErrorCode, type ExceptionRequestBody, type IdeException, type IdeExceptions, type IdeFindings, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
 } from "./contract.ts";
+import { EXPLAIN_ERROR_STATUS, explainData, type IdeExplanation, type Phase2Feature } from "./phase2.ts";
 import type { SessionManager } from "./session.ts";
 import type { V } from "./validate.ts";
 
@@ -21,6 +22,8 @@ export type FailureKind =
   | "rate_limited"
   | "unavailable" // 5xx, a paused door, an answer that is not the contract's
   | "door_closed" // 404 without a body: this server has no editor door
+  | "feature_unavailable" // 404 without a body from a call this server may not have yet: an older Valystrum
+  | "not_configured" // 409 ai_not_configured: the organisation has no AI provider for Explain
   | "offline"
   | "timeout"
   | "cancelled";
@@ -42,6 +45,15 @@ export type ApiResult<T> =
 export const UPDATE_SENTENCE = "This version of the Valystrum extension is no longer supported. Update the extension in your editor.";
 const SERVER_OLDER_SENTENCE = "This Valystrum server is older than the extension expects. Ask an owner to update Valystrum, or install an older version of the extension.";
 
+/** `<name>/<semver>` as the contract's client header wants it: a version that is not X.Y.Z (a pre-release suffix, nothing) is cut to X.Y.Z or sent as 0.0.0. */
+export function clientHeader(version: string): string {
+  const m = /^(\d{1,6})\.(\d{1,6})\.(\d{1,6})/.exec(version.trim());
+  return `${CLIENT_NAME}/${m ? `${m[1]}.${m[2]}.${m[3]}` : "0.0.0"}`;
+}
+
+/** The query of a read that names its repository: `remote=` (the folder's git remote, credentials already removed) or `repo=`. */
+const refQuery = (ref: RepoRef): Record<string, string> => ("remote" in ref ? { remote: ref.remote } : { repo: ref.repo });
+
 /** The address the extension talks to: https, or http on a loopback address (development and tests); no path, query or credentials. */
 export function normaliseBaseUrl(raw: string): string | null {
   let u: URL;
@@ -60,11 +72,15 @@ interface Spec<T> {
   body?: unknown;
   etag?: string;
   signal?: AbortSignal;
+  /** The feature this call belongs to: a 404 with no body from it means an older Valystrum, and switches the feature off. */
+  feature?: Phase2Feature;
 }
 
 export class IdeApi {
   /** The contract versions the server said it serves, from the last answer. */
   supported: number[] = [];
+  /** Features this server answered "no such route" for. Cleared when the session is rebuilt (a new address or an update). */
+  readonly unavailable = new Set<Phase2Feature>();
 
   private readonly deps: { baseUrl: string; http: Http; session: SessionManager; clientVersion: string };
   private readonly speaks: readonly number[];
@@ -82,8 +98,8 @@ export class IdeApi {
     return [...this.speaks].sort((a, b) => b - a).find((v) => this.supported.includes(v)) ?? null;
   }
 
-  findings(repo: string, branch: string | null, etag: string | undefined, signal?: AbortSignal): Promise<ApiResult<IdeFindings>> {
-    const q = new URLSearchParams({ repo });
+  findings(ref: RepoRef, branch: string | null, etag: string | undefined, signal?: AbortSignal): Promise<ApiResult<IdeFindings>> {
+    const q = new URLSearchParams(refQuery(ref));
     if (branch) q.set("branch", branch);
     return this.request({ method: "GET", path: `/api/ide/findings?${q}`, parse: findingsData, timeoutMs: TIMEOUT_MS.read, etag, signal });
   }
@@ -91,6 +107,28 @@ export class IdeApi {
   /** The preview scan: 25 s, because the lane answers in about 15 s and the server allows it 25 s. */
   scan(body: ScanRequest, signal?: AbortSignal): Promise<ApiResult<IdeScan>> {
     return this.request({ method: "POST", path: "/api/ide/scan", parse: scanData, timeoutMs: TIMEOUT_MS.scan, body, signal });
+  }
+
+  /** Which organisation the token belongs to (ADR-0220 amendment of 2026-12-11). */
+  session(signal?: AbortSignal): Promise<ApiResult<IdeSession>> {
+    return this.request({ method: "GET", path: "/api/ide/session", parse: sessionData, timeoutMs: TIMEOUT_MS.read, signal });
+  }
+
+  /** The person's own requests to close a finding in a repository (ADR-0222). */
+  exceptionRequests(ref: RepoRef, signal?: AbortSignal): Promise<ApiResult<IdeExceptions>> {
+    const q = new URLSearchParams(refQuery(ref));
+    return this.request({ method: "GET", path: `/api/ide/exception-requests?${q}`, parse: exceptionsData, timeoutMs: TIMEOUT_MS.read, signal, feature: "exceptionRequests" });
+  }
+
+  /** Ask for a finding to be closed. The editor only asks: an assessor decides in Valystrum. */
+  askToClose(ref: RepoRef, body: ExceptionRequestBody, signal?: AbortSignal): Promise<ApiResult<IdeException>> {
+    const parse = (v: unknown, p: string) => exceptionData(v, p).request;
+    return this.request({ method: "POST", path: "/api/ide/exception-requests", parse, timeoutMs: TIMEOUT_MS.write, body: { ...refQuery(ref), ...body }, signal, feature: "exceptionRequests" });
+  }
+
+  /** Explain a finding in words, by the organisation's own AI provider. Pinned to a contract the platform had not published yet. */
+  explain(ref: RepoRef, findingId: string, signal?: AbortSignal): Promise<ApiResult<IdeExplanation>> {
+    return this.request({ method: "POST", path: "/api/ide/explain", parse: explainData, timeoutMs: TIMEOUT_MS.explain, body: { findingId, ...refQuery(ref) }, signal, feature: "explain" });
   }
 
   /** Names and versions only. Never code. */
@@ -124,7 +162,7 @@ export class IdeApi {
           authorization: `Bearer ${t.token}`,
           accept: "application/json",
           [HEADER_CONTRACT]: String(contract),
-          [HEADER_CLIENT]: `valystrum-vscode/${this.deps.clientVersion}`,
+          [HEADER_CLIENT]: clientHeader(this.deps.clientVersion),
           ...(spec.body === undefined ? {} : { "content-type": "application/json" }),
           ...(spec.etag ? { "if-none-match": spec.etag } : {}),
         },
@@ -155,7 +193,10 @@ export class IdeApi {
     // A refused token: renew once and ask again, with the token the server refused named, so a stale copy is not reused.
     if (res.status === 401 && !retried) return this.request(spec, true, t.token);
 
-    return failureOf(res.status, json, res.headers["retry-after"]);
+    const failed = failureOf(res.status, json, res.headers["retry-after"], spec.feature);
+    // No such route (an older Valystrum), or the plan does not include it: off for the session, so no menu offers what will be refused.
+    if (spec.feature && ((!failed.failure.code && failed.failure.kind === "feature_unavailable") || failed.failure.code === "not_on_plan")) this.unavailable.add(spec.feature);
+    return failed;
   }
 }
 
@@ -166,7 +207,7 @@ function safeJson(text: string): unknown {
 }
 
 /** A refusal of the contract, or whatever a proxy in between sent, as a failure with a sentence. */
-export function failureOf(status: number, json: unknown, retryHeader?: string): { ok: false; failure: Failure } {
+export function failureOf(status: number, json: unknown, retryHeader?: string, feature?: Phase2Feature): { ok: false; failure: Failure } {
   let e: { code: string; message: string; retryAfter?: number | undefined } | null = null;
   try {
     const body = json as { ok?: unknown; error?: unknown };
@@ -174,8 +215,12 @@ export function failureOf(status: number, json: unknown, retryHeader?: string): 
   } catch { e = null; }
 
   if (!e) {
+    if ((status === 404 || status === 405) && feature) return fail("feature_unavailable", "This Valystrum does not offer this yet. Ask an owner to update Valystrum.", { status });
     if (status === 404) return fail("door_closed", "This Valystrum server has no editor door: the extension is switched off for the whole server.", { status });
     return fail("unavailable", "Valystrum could not answer just now. The editor keeps the findings it has.", { status });
+  }
+  if (e.code === "ai_not_configured" && Object.hasOwn(EXPLAIN_ERROR_STATUS, e.code)) {
+    return fail("not_configured", e.message || "Your organisation has no AI provider set up for this.", { status, retryAfterSec: e.retryAfter });
   }
   const code = isErrorCode(e.code) ? e.code : undefined;
   const retryAfterSec = e.retryAfter ?? (Number(retryHeader) > 0 ? Number(retryHeader) : undefined);
@@ -189,6 +234,8 @@ export function failureOf(status: number, json: unknown, retryHeader?: string): 
     case "switched_off": case "not_available": case "not_on_plan": case "suspended": case "network_not_allowed": case "second_factor_required":
       return fail("refused", e.message, base);
     case "paused": case "internal_error": return fail("unavailable", e.message, base);
+    // The request itself is wrong, or the finding is not one that can be asked about: the server's own sentence says which.
+    case "unknown_finding": case "request_exists": case "finding_not_open":
     case "contract_required": case "invalid_request": case "too_large": case "too_many_files": case "invalid_path": case "secret_file": case "too_many_packages": case "invalid_package":
       return fail("invalid", e.message, base);
     default:

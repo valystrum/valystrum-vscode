@@ -30,7 +30,7 @@ const failure = (r: ApiResult<unknown>) => { assert.equal(r.ok, false); return (
 describe("a request", () => {
   it("carries the token, the contract version and the client name, and uses the read timeout for findings", async () => {
     const t = setup(() => ok(findings, { etag: '"e1"' }));
-    const r = await t.api.findings("acme/web", "main", undefined);
+    const r = await t.api.findings({ repo: "acme/web" }, "main", undefined);
     assert.equal(r.ok, true);
     const req = t.http.calls[0]!;
     assert.equal(req.headers!["authorization"], "Bearer vsi_good");
@@ -51,7 +51,7 @@ describe("a request", () => {
 
   it("sends the saved ETag and reads 304 as unchanged", async () => {
     const t = setup(() => reply(304, ""));
-    const r = await t.api.findings("acme/web", null, '"e1"');
+    const r = await t.api.findings({ repo: "acme/web" }, null, '"e1"');
     assert.deepEqual(r, { ok: true, notModified: true });
     assert.equal(t.http.calls[0]!.headers!["if-none-match"], '"e1"');
     assert.ok(!t.http.calls[0]!.url.includes("branch="));
@@ -85,7 +85,7 @@ describe("what goes wrong, in a sentence a person can read", () => {
   for (const [name, answer, kind, text] of cases) {
     it(name, async () => {
       const t = setup(answer);
-      const f = failure(await t.api.findings("a/b", null, undefined));
+      const f = failure(await t.api.findings({ repo: "a/b" }, null, undefined));
       assert.equal(f.kind, kind);
       assert.match(f.message, text);
     });
@@ -93,7 +93,7 @@ describe("what goes wrong, in a sentence a person can read", () => {
 
   it("426 update_required tells the person to update, with the server's own sentence", async () => {
     const t = setup(() => refusal(426, "update_required", UPDATE_SENTENCE));
-    const f = failure(await t.api.findings("a/b", null, undefined));
+    const f = failure(await t.api.findings({ repo: "a/b" }, null, undefined));
     assert.equal(f.kind, "update_required");
     assert.match(f.message, /Update the extension/);
     assert.equal(f.status, 426);
@@ -101,15 +101,15 @@ describe("what goes wrong, in a sentence a person can read", () => {
 
   it("426 without a usable body still says to update", async () => {
     const t = setup(() => reply(426, "Upgrade Required"));
-    const f = failure(await t.api.findings("a/b", null, undefined));
+    const f = failure(await t.api.findings({ repo: "a/b" }, null, undefined));
     assert.equal(f.kind, "unavailable"); // not a contract body: nothing is claimed about why
   });
 
   it("a server that no longer serves the contract this version speaks is an update sentence, never an error", async () => {
     const t = setup(() => ok(findings, { "valystrum-ide-contract-supported": "2,3" }));
-    await t.api.findings("a/b", null, undefined);
+    await t.api.findings({ repo: "a/b" }, null, undefined);
     assert.equal(t.api.contract(), null);
-    const f = failure(await t.api.findings("a/b", null, undefined));
+    const f = failure(await t.api.findings({ repo: "a/b" }, null, undefined));
     assert.equal(f.kind, "update_required");
     assert.equal(f.message, UPDATE_SENTENCE);
     assert.equal(t.http.calls.length, 1, "no request is sent in a contract the server does not serve");
@@ -118,33 +118,33 @@ describe("what goes wrong, in a sentence a person can read", () => {
   it("a server that serves only older contracts than this build speaks says so", async () => {
     const t = setup(() => ok(findings, { "valystrum-ide-contract-supported": "1" }));
     const api = new IdeApi({ baseUrl: BASE, http: t.http, session: t.session, clientVersion: "9.9.9", speaks: [3] });
-    await api.findings("a/b", null, undefined);
-    const f = failure(await api.findings("a/b", null, undefined));
+    await api.findings({ repo: "a/b" }, null, undefined);
+    const f = failure(await api.findings({ repo: "a/b" }, null, undefined));
     assert.equal(f.kind, "server_older");
   });
 
   it("speaks the newest contract both sides serve", async () => {
     const t = setup(() => ok(findings, { "valystrum-ide-contract-supported": "1,2", "valystrum-ide-contract": "2" }));
     const api = new IdeApi({ baseUrl: BASE, http: t.http, session: t.session, clientVersion: "9.9.9", speaks: [2, 1] });
-    await api.findings("a/b", null, undefined);
+    await api.findings({ repo: "a/b" }, null, undefined);
     assert.equal(api.contract(), 2);
-    await api.findings("a/b", null, undefined);
+    await api.findings({ repo: "a/b" }, null, undefined);
     assert.equal(t.http.calls[1]!.headers!["Valystrum-Ide-Contract"], "2");
   });
 
   it("a timeout and a lost network are different sentences, both keep the findings the editor has", async () => {
     const slow = setup(() => { throw new HttpFailure("timeout"); });
-    const a = failure(await slow.api.findings("a/b", null, undefined));
+    const a = failure(await slow.api.findings({ repo: "a/b" }, null, undefined));
     assert.equal(a.kind, "timeout");
     const off = setup(() => { throw new HttpFailure("network"); });
-    const b = failure(await off.api.findings("a/b", null, undefined));
+    const b = failure(await off.api.findings({ repo: "a/b" }, null, undefined));
     assert.equal(b.kind, "offline");
     assert.match(b.message, /keeps the findings it has/);
   });
 
   it("never puts the token in a message", async () => {
     const t = setup(() => refusal(401, "invalid_token", "Sign in again."));
-    const f = failure(await t.api.findings("a/b", null, undefined));
+    const f = failure(await t.api.findings({ repo: "a/b" }, null, undefined));
     assert.ok(!JSON.stringify(f).includes("vsi_"));
   });
 });
@@ -157,7 +157,7 @@ describe("a refused token", () => {
       n++;
       return req.headers!["authorization"] === "Bearer vsi_good" ? refusal(401, "invalid_token", "Sign in again.") : ok(findings);
     });
-    const r = await t.api.findings("a/b", null, undefined);
+    const r = await t.api.findings({ repo: "a/b" }, null, undefined);
     assert.equal(r.ok, true);
     assert.equal(n, 2);
     assert.equal(t.stored?.tokens.accessToken, "vsi_new");
@@ -168,21 +168,21 @@ describe("a refused token", () => {
     const t = setup((req) => (req.url.endsWith("/api/oauth/token")
       ? reply(200, { access_token: "vsi_new", refresh_token: "vsir_2", expires_in: 900 })
       : refusal(401, "invalid_token", "Sign in again.")));
-    const f = failure(await t.api.findings("a/b", null, undefined));
+    const f = failure(await t.api.findings({ repo: "a/b" }, null, undefined));
     assert.equal(f.kind, "signed_out");
     assert.equal(t.http.calls.filter((c) => c.url.includes("/api/ide/")).length, 2);
   });
 
   it("when the grant has ended, the session is cleared and the person is told to sign in", async () => {
     const t = setup((req) => (req.url.endsWith("/api/oauth/token") ? reply(400, { error: "invalid_grant" }) : refusal(401, "invalid_token", "Sign in again.")));
-    const f = failure(await t.api.findings("a/b", null, undefined));
+    const f = failure(await t.api.findings({ repo: "a/b" }, null, undefined));
     assert.equal(f.kind, "signed_out");
     assert.equal(t.stored, null);
   });
 
   it("an access token about to end is renewed before the call, not after a refusal", async () => {
     const t = setup((req) => (req.url.endsWith("/api/oauth/token") ? reply(200, { access_token: "vsi_new", refresh_token: "vsir_2", expires_in: 900 }) : ok(findings)), { expired: true });
-    const r = await t.api.findings("a/b", null, undefined);
+    const r = await t.api.findings({ repo: "a/b" }, null, undefined);
     assert.equal(r.ok, true);
     assert.equal(t.http.calls[1]!.headers!["authorization"], "Bearer vsi_new");
   });
@@ -193,7 +193,7 @@ describe("a refused token", () => {
     const http = mockHttp(() => ok(findings));
     const session = new SessionManager({ http, store: { read: async () => null, write: async () => {}, clear: async () => {} }, lock: { run: (fn) => fn() } });
     const api = new IdeApi({ baseUrl: BASE, http, session, clientVersion: "0.1.0" });
-    const f = failure(await api.findings("a/b", null, undefined));
+    const f = failure(await api.findings({ repo: "a/b" }, null, undefined));
     assert.equal(f.kind, "signed_out");
     assert.equal(http.calls.length, 0);
   });
@@ -208,5 +208,88 @@ describe("the server address", () => {
     for (const bad of ["http://app.valystrum.io", "https://user:pw@app.valystrum.io", "https://app.valystrum.io/path", "https://app.valystrum.io?x=1", "ftp://x", "not a url", "javascript:alert(1)"]) {
       assert.equal(normaliseBaseUrl(bad), null, bad);
     }
+  });
+});
+
+describe("the platform of v0.56.0: the session, the remote, the requests to close a finding", () => {
+  const exc = { id: "q1", findingId: "f1", finding: { number: 41, status: "open", url: "https://app.example.test/f" }, kind: "false_positive", reason: "Test data", reviewAt: null, state: "pending", createdAt: "2026-12-11T10:00:00Z", expiresAt: "2027-01-10T10:00:00Z", needsSecond: false, approvalsLeft: 1, decisions: [] };
+
+  it("reads the organisation the token belongs to, with no query and no body", async () => {
+    const t = setup(() => ok({ organisation: { id: "o1", slug: "acme", name: "Acme BV" } }));
+    const r = await t.api.session();
+    assert.deepEqual(r.ok && "data" in r ? r.data : null, { organisation: { id: "o1", slug: "acme", name: "Acme BV" } });
+    assert.equal(t.http.calls[0]!.url, `${BASE}/api/ide/session`);
+    assert.equal(t.http.calls[0]!.method, "GET");
+    assert.equal(t.http.calls[0]!.body, undefined);
+  });
+
+  it("asks for a repository by the folder's remote, encoded, and never by a typed name", async () => {
+    const t = setup(() => ok(findings));
+    await t.api.findings({ remote: "https://github.com/acme/web.git" }, "main", undefined);
+    const u = new URL(t.http.calls[0]!.url);
+    assert.equal(u.pathname, "/api/ide/findings");
+    assert.equal(u.searchParams.get("remote"), "https://github.com/acme/web.git");
+    assert.equal(u.searchParams.get("repo"), null);
+    assert.equal(u.searchParams.get("branch"), "main");
+  });
+
+  it("sends the client header as <name>/<semver>, cutting a pre-release suffix and never sending a bad one", async () => {
+    for (const [version, sent] of [["0.1.0", "valystrum-vscode/0.1.0"], ["1.2.3-pre.4", "valystrum-vscode/1.2.3"], ["12.0.1+build", "valystrum-vscode/12.0.1"], ["junk", "valystrum-vscode/0.0.0"], ["", "valystrum-vscode/0.0.0"]] as const) {
+      const http = mockHttp(() => ok(findings));
+      const session = new SessionManager({ http, store: { read: async () => ({ baseUrl: BASE, clientId: "c", signedInAt: 0, tokens: { accessToken: "vsi_g", accessExpiresAt: Date.now() + 600_000, refreshToken: "vsir_1" } }), write: async () => {}, clear: async () => {} }, lock: { run: (fn) => fn() } });
+      await new IdeApi({ baseUrl: BASE, http, session, clientVersion: version }).session();
+      assert.equal(http.calls[0]!.headers!["Valystrum-Ide-Client"], sent, version);
+    }
+  });
+
+  it("lists the person's own requests of a repository by remote", async () => {
+    const t = setup(() => ok({ repository: { id: "r1", fullName: "acme/web" }, requests: [exc], more: 0 }));
+    const r = await t.api.exceptionRequests({ remote: "https://github.com/acme/web.git" });
+    assert.equal(r.ok && "data" in r ? r.data.requests[0]!.state : null, "pending");
+    assert.equal(new URL(t.http.calls[0]!.url).searchParams.get("remote"), "https://github.com/acme/web.git");
+  });
+
+  it("posts a request with the remote in the body, and reads the request back", async () => {
+    const t = setup(() => ok({ request: exc }));
+    const r = await t.api.askToClose({ remote: "https://github.com/acme/web.git" }, { findingId: "f1", kind: "false_positive", reason: "Test data" });
+    assert.equal(r.ok && "data" in r ? r.data.id : null, "q1");
+    const c = t.http.calls[0]!;
+    assert.equal(c.method, "POST");
+    assert.equal(c.url, `${BASE}/api/ide/exception-requests`);
+    assert.deepEqual(JSON.parse(c.body!), { remote: "https://github.com/acme/web.git", findingId: "f1", kind: "false_positive", reason: "Test data" });
+    assert.equal(c.timeoutMs, TIMEOUT_MS.write);
+  });
+
+  it("turns the new refusals into sentences: no such finding, a request already waits, the finding is not open", async () => {
+    for (const [status, code, message] of [[404, "unknown_finding", "That finding is not a finding of this repository in your organisation."], [409, "request_exists", "A request of this kind already waits for this finding."], [422, "finding_not_open", "Only an open finding can be asked to close."]] as const) {
+      const t = setup(() => refusal(status, code, message));
+      const f = failure(await t.api.askToClose({ remote: "https://x.test/a/b" }, { findingId: "f1", kind: "false_positive", reason: "r" }));
+      assert.deepEqual([f.kind, f.code, f.message], ["invalid", code, message]);
+    }
+  });
+
+  it("an older Valystrum (404 with no body) switches the three features off, only the one asked", async () => {
+    const t = setup(() => reply(404, ""));
+    assert.equal(failure(await t.api.exceptionRequests({ remote: "https://x.test/a/b" })).kind, "feature_unavailable");
+    assert.deepEqual([...t.api.unavailable], ["exceptionRequests"]);
+    // Findings keep their own reading of a 404 with no body: the whole door is closed.
+    assert.equal(failure(await t.api.findings({ remote: "https://x.test/a/b" }, null, undefined)).kind, "door_closed");
+    assert.deepEqual([...t.api.unavailable], ["exceptionRequests"]);
+  });
+
+  it("a plan without the findings register (403 not_on_plan) switches requests off for the session, with the server's sentence for the one call", async () => {
+    const t = setup(() => refusal(403, "not_on_plan", "Your organisation's plan does not include the findings register."));
+    const f = failure(await t.api.exceptionRequests({ remote: "https://x.test/a/b" }));
+    assert.deepEqual([f.kind, f.code], ["refused", "not_on_plan"]);
+    assert.deepEqual([...t.api.unavailable], ["exceptionRequests"]);
+    // The first three reads are not features of this kind: a plan refusal there is the door's own.
+    const g = setup(() => refusal(403, "not_on_plan", "no"));
+    await g.api.findings({ remote: "https://x.test/a/b" }, null, undefined);
+    assert.deepEqual([...g.api.unavailable], []);
+  });
+
+  it("a 400 for a remote the platform cannot read is the request's fault, not the door's", async () => {
+    const t = setup(() => refusal(400, "invalid_request", "remote is not the address of a git repository: use the https or ssh address of the remote."));
+    assert.equal(failure(await t.api.findings({ remote: "https://x.test/a/b" }, null, undefined)).kind, "invalid");
   });
 });
