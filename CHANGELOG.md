@@ -3,9 +3,9 @@
 Versions follow [SemVer](https://semver.org). A version with an odd minor number (0.1.x, 0.3.x) is published as a
 pre-release, one with an even minor number as a release.
 
-## 0.1.0 (not released)
+## 0.1.0 (2026-12-12)
 
-The first version, in beta. Not published yet.
+The first version, in beta. Released here on GitHub as a pre-release; it is not on the Visual Studio Marketplace or Open VSX yet.
 
 - Sign in from the editor through the browser (OAuth with PKCE and a loopback redirect), and sign out, which ends the connection on the server. The editor registers under the neutral name "Editor extension" (Valystrum refuses its own brand as a client name), so the approval page says "Unverified application": that is expected for an editor on your own computer.
 - Says which organisation the editor is connected to, in the status bar and the side panel (`GET /api/ide/session`).
@@ -21,4 +21,4 @@ The first version, in beta. Not published yet.
 - The session's `features` (`bom`, `exceptions`, `explain`, `ai-inventory`) decide what is shown. A session without the list (an older Valystrum) is probed as before.
 - A request's `acceptedRiskReviewDate`, the review date the approvers set for an accepted risk, is shown in the request.
 - Columns: the platform sends columns as Unicode code points (its scanner converts Opengrep's byte columns, and its SARIF says `unicodeCodePoints`), and the editor converts them to its own UTF-16 units using the line's text, so a mark is exact after an emoji or another character outside the Basic Multilingual Plane. A file that is not open is marked with the numbers as they are until it is opened, and a column past the end of a line is clamped.
-- Icon, categories and keywords for the Marketplace and Open VSX; the publisher is the placeholder `valystrum` until the registry accounts exist.
+- Icon, categories and keywords for the Marketplace and Open VSX; the publisher id is `valystrum`, to be created on both registries before the first publish.
