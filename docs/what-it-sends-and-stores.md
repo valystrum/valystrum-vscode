@@ -18,7 +18,7 @@ Only to your Valystrum (the address in `valystrum.serverUrl`), only after you ha
 
 Explain (an AI provider's explanation of a finding) sends the finding's id and the repository's git remote (without a user name or password), exactly one of the two ways to name the repository and nothing else: the request has no field for code or text, and it is at most 4 kB. Valystrum builds the prompt for your organisation's AI provider from what it already holds about the finding: the rule, the severity, the path and line, the title and description, and the controls it counts against. It sends no code, and for a secret only its kind and place. Explain appears only when your organisation's plan has the AI features for findings and an owner has set up an AI provider. The extension keeps no explanation. Valystrum keeps an explanation's call in your organisation's AI call log (the text only for 30 days and only for owners), a copy of the answer for 24 hours, and an audit line without the text; see the help centre.
 
-The AI inventory is read with the repository's git remote alone and nothing is sent with it.
+The AI inventory and the cryptography inventory are read with the repository's git remote alone and nothing is sent with it.
 
 Every request also carries the contract version it speaks (`Valystrum-Ide-Contract: 1`), the name and version of the extension (`Valystrum-Ide-Client: valystrum-vscode/<version>`) and your access token. Signing in sends the name the editor is registered under ("Editor extension", with the editor's name when it is a known one, for example "Editor extension (VS Code)": Valystrum does not allow another program to register under its own name) and the usual OAuth exchange; nothing about your machine. Valystrum's approval page says "Unverified application" for it, because the address the answer goes to is a program on your own computer; that is expected.
 
@@ -63,7 +63,7 @@ You can see and end every connection under **Settings**, **Editor extension** in
 | The last findings read for a repository | The editor's workspace storage | So findings stay visible when Valystrum cannot be reached, with the time they were read. Stored **without** the finding's message and fix text, so no line of code that a message quotes is kept. Kept with the remote (no user name or password) and the branch they were read for, and dropped when you sign out. |
 | A note that the beta wording was shown | The editor's global state | |
 
-Your requests to close findings, an explanation, the bill of materials, the AI inventory and the organisation's name are read from Valystrum when needed and are kept in memory only. There is no telemetry, and the extension writes no log that holds a token or a file's content.
+Your requests to close findings, an explanation, the bill of materials, the AI and cryptography inventories and the organisation's name are read from Valystrum when needed and are kept in memory only. There is no telemetry, and the extension writes no log that holds a token or a file's content.
 
 ## Who the extension reads as
 

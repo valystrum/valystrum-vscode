@@ -5,6 +5,7 @@ pre-release, one with an even minor number as a release.
 
 ## Unreleased
 
+- The bill of materials view lists the repository's cryptography (algorithms, certificates, keys and TLS versions), grouped by post-quantum class.
 - The AI inventory is grouped by provider.
 - A package with several advisories shows the one version that fixes them all, not every fixed version joined with "or".
 

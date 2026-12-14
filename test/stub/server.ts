@@ -74,7 +74,7 @@ const defaults = (): StubConfig => ({
   requests: [],
   older: false,
   explain: { status: 200, body: { ok: true, data: { explanation: "The query is built from the name the caller sends, so a quote in it changes the query.\n\nUse a parameterised query.\n\nWritten by AI (Mistral AI, model mistral-large-latest) from what Valystrum holds about this finding, not from your code. It may be wrong: check it before you rely on it.", provider: "Mistral AI, model mistral-large-latest", generatedAt: "2026-12-11T10:00:00.000Z" } } },
-  features: ["bom", "exceptions", "explain", "ai-inventory"],
+  features: ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory"],
   aiItems: [
     { kind: "model", name: "gpt-4o", provider: "OpenAI", review: "unreviewed", format: null },
     { kind: "model_file", name: "weights.pkl", provider: null, review: "unreviewed", format: "pickle" },
@@ -227,7 +227,7 @@ export async function startStub(): Promise<{ url: string; port: number; close():
       if (!a || a.expires < Date.now() || a.grant.revoked) return json(res, 401, { ok: false, error: { code: "invalid_token", message: "Sign in to Valystrum again from your editor." } }, h);
 
       // The routes v0.56.0 added: an older Valystrum answers 404 with no body.
-      const newRoute = path === "/api/ide/session" || path === "/api/ide/exception-requests" || path === "/api/ide/explain" || path === "/api/ide/ai-inventory";
+      const newRoute = path === "/api/ide/session" || path === "/api/ide/exception-requests" || path === "/api/ide/explain" || path === "/api/ide/ai-inventory" || path === "/api/ide/crypto-inventory";
       if (config.older && newRoute) { res.writeHead(404); return res.end(); }
       const refuse = (status: number, code: string, message: string) => json(res, status, { ok: false, error: { code, message } }, h);
       /** The repository a request names by `repo` or by `remote`, or the refusal the platform gives. */
@@ -260,6 +260,11 @@ export async function startStub(): Promise<{ url: string; port: number; close():
         const made = { id: `q${config.requests.length + 1}`, findingId: row.id, finding: { number: row.number, status: row.status, url: `${base}/next/findings/${row.id}` }, kind: b.kind, reason: b.reason, reviewAt: null, state: "pending", createdAt: "2026-12-11T10:00:00.000Z", expiresAt: "2027-01-10T10:00:00.000Z", needsSecond: b.kind === "accepted_risk", approvalsLeft: b.kind === "accepted_risk" ? 2 : 1, decisions: [] };
         config.requests = [made, ...config.requests];
         return json(res, 200, { ok: true, data: { request: made } }, h);
+      }
+      if (path === "/api/ide/crypto-inventory" && req.method === "GET") {
+        const repo = named(query["repo"], query["remote"]);
+        if (repo === null) return;
+        return json(res, 200, { ok: true, data: { repository: { id: "r1", fullName: String(repo) }, items: [{ kind: "algorithm", name: "MD5", pqClass: "broken", weak: "MD5 is broken", review: "unreviewed", expires: null }], truncated: false } }, h);
       }
       if (path === "/api/ide/ai-inventory" && req.method === "GET") {
         const repo = named(query["repo"], query["remote"]);

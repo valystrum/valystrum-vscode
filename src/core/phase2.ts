@@ -12,13 +12,13 @@
  */
 import type { IdeFeature } from "./contract.ts";
 
-export type Phase2Feature = "bom" | "exceptionRequests" | "explain" | "aiInventory";
+export type Phase2Feature = "bom" | "exceptionRequests" | "explain" | "aiInventory" | "cryptoInventory";
 
-/** The first contract version that carries each feature. All four are in version 1. */
-export const FEATURE_MIN_CONTRACT: Record<Phase2Feature, number> = { bom: 1, exceptionRequests: 1, explain: 1, aiInventory: 1 };
+/** The first contract version that carries each feature. All five are in version 1. */
+export const FEATURE_MIN_CONTRACT: Record<Phase2Feature, number> = { bom: 1, exceptionRequests: 1, explain: 1, aiInventory: 1, cryptoInventory: 1 };
 
 /** The name the platform gives each feature in the session's `features` list. */
-export const PLATFORM_FEATURE: Record<Phase2Feature, IdeFeature> = { bom: "bom", exceptionRequests: "exceptions", explain: "explain", aiInventory: "ai-inventory" };
+export const PLATFORM_FEATURE: Record<Phase2Feature, IdeFeature> = { bom: "bom", exceptionRequests: "exceptions", explain: "explain", aiInventory: "ai-inventory", cryptoInventory: "crypto-inventory" };
 
 /** What a server that serves `contract`, lists `feature` (when it lists any) and has not answered "no such route" for it can do. */
 export function supports(api: { contract(): number | null; unavailable?: ReadonlySet<Phase2Feature>; features?: readonly IdeFeature[] | null }, feature: Phase2Feature): boolean {

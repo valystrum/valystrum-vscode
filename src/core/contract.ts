@@ -41,6 +41,8 @@ export const LIMITS = {
   reasonChars: 2000,
   /** The most rows the AI inventory read answers (`truncated` says there are more). */
   aiInventoryRows: 200,
+  /** The most rows the cryptography inventory read answers. */
+  cryptoInventoryRows: 200,
   /** An explanation is at most 5 a minute for a person (30 for the organisation), and its request at most 4 kB. */
   perMinute: { filesPerPerson: 20, packageChecksPerPerson: 10, explainsPerPerson: 5, explainsPerOrganisation: 30 },
 } as const;
@@ -176,9 +178,9 @@ export type IdeExceptions = Infer<typeof exceptionsData>;
 
 /**
  * The features the platform can offer this organisation now (ADR-0220 amendment of 2026-12-11, ADR-0224). The platform
- * names them "bom", "exceptions" (the request to close a finding), "explain" and "ai-inventory".
+ * names them "bom", "exceptions" (the request to close a finding), "explain", "ai-inventory" and "crypto-inventory".
  */
-export const IDE_FEATURES = ["bom", "exceptions", "explain", "ai-inventory"] as const;
+export const IDE_FEATURES = ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory"] as const;
 export type IdeFeature = (typeof IDE_FEATURES)[number];
 
 /**
@@ -210,6 +212,25 @@ export const aiInventoryData = obj({
 });
 export type IdeAiInventory = Infer<typeof aiInventoryData>;
 export type IdeAiItem = IdeAiInventory["items"][number];
+
+/** The platform's ADR-0226: the repository's cryptography inventory, at most `cryptoInventoryRows` (200). Read only. */
+export const cryptoInventoryData = obj({
+  repository: obj({ id: str, fullName: str }),
+  items: arr(obj({
+    kind: oneOf("algorithm", "certificate", "key_material", "protocol"),
+    name: str,
+    /** The post-quantum class: an indicator, not an audit verdict. */
+    pqClass: oneOf("broken", "quantum_vulnerable", "quantum_resilient", "unknown"),
+    /** Why it is weak, or null. */
+    weak: nullable(str),
+    review: oneOf("unreviewed", "approved", "dismissed"),
+    /** A certificate's end of validity (ISO 8601), or null. */
+    expires: nullable(str),
+  })),
+  truncated: bool,
+});
+export type IdeCryptoInventory = Infer<typeof cryptoInventoryData>;
+export type IdeCryptoItem = IdeCryptoInventory["items"][number];
 
 /**
  * ADR-0224: `POST /api/ide/explain` with `{ findingId, remote | repo }` (exactly one of the two, nothing else, 4 kB) answers

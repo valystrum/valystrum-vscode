@@ -5,8 +5,8 @@
  */
 import { HttpFailure, type Http } from "./http.ts";
 import {
-  CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, aiInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, isErrorCode, packagesData, refusalError, scanData, sessionData,
-  type ErrorCode, type ExceptionRequestBody, type IdeAiInventory, type IdeException, type IdeExceptions, type IdeExplanation, type IdeFeature, type IdeFindings, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
+  CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, aiInventoryData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, isErrorCode, packagesData, refusalError, scanData, sessionData,
+  type ErrorCode, type ExceptionRequestBody, type IdeAiInventory, type IdeCryptoInventory, type IdeException, type IdeExceptions, type IdeExplanation, type IdeFeature, type IdeFindings, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
 } from "./contract.ts";
 import type { Phase2Feature } from "./phase2.ts";
 import type { SessionManager } from "./session.ts";
@@ -143,6 +143,12 @@ export class IdeApi {
   aiInventory(ref: RepoRef, signal?: AbortSignal): Promise<ApiResult<IdeAiInventory>> {
     const q = new URLSearchParams(refQuery(ref));
     return this.request({ method: "GET", path: `/api/ide/ai-inventory?${q}`, parse: aiInventoryData, timeoutMs: TIMEOUT_MS.read, signal, feature: "aiInventory" });
+  }
+
+  /** The cryptography the repository uses, from its inventory (ADR-0226): at most 200 rows, read only. */
+  cryptoInventory(ref: RepoRef, signal?: AbortSignal): Promise<ApiResult<IdeCryptoInventory>> {
+    const q = new URLSearchParams(refQuery(ref));
+    return this.request({ method: "GET", path: `/api/ide/crypto-inventory?${q}`, parse: cryptoInventoryData, timeoutMs: TIMEOUT_MS.read, signal, feature: "cryptoInventory" });
   }
 
   /** Explain a finding in words, by the organisation's own AI provider (ADR-0224). The server stops waiting for the provider at 40 s. */

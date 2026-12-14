@@ -4,7 +4,7 @@
  * dismiss a row, and nothing here sends anything but the repository's git remote.
  */
 import type { ApiResult } from "./api.ts";
-import type { IdeAiInventory, IdeAiItem, RepoRef } from "./contract.ts";
+import type { IdeAiItem, RepoRef } from "./contract.ts";
 import { plainLabel } from "./model.ts";
 
 export const AI_INVENTORY_NOTE = "The AI this repository uses (libraries, providers, models, model files, datasets and endpoints), from its AI inventory in Valystrum. Read only: an owner or assessor reviews a row in Valystrum.";
@@ -39,22 +39,22 @@ export function groupAiByProvider(items: IdeAiItem[]): Array<{ label: string; it
     .map(([label, rows]) => ({ label: label || "No provider named", items: rows }));
 }
 
-export interface AiInventoryDeps {
-  read(ref: RepoRef, signal?: AbortSignal): Promise<ApiResult<IdeAiInventory>>;
+export interface InventoryDeps<T> {
+  read(ref: RepoRef, signal?: AbortSignal): Promise<ApiResult<{ items: T[]; truncated: boolean }>>;
   onChange(): void;
 }
 
-/** One folder's inventory: the last good answer, and why a later read failed. */
-export class AiInventory {
-  items: IdeAiItem[] = [];
+/** One folder's inventory, AI or cryptography: the last good answer, and why a later read failed. */
+export class Inventory<T> {
+  items: T[] = [];
   /** The door answers at most 200 rows: more are in Valystrum. */
   truncated = false;
   /** True once an answer was read, so an empty list is "none found" only after it was asked. */
   loaded = false;
   problem: string | null = null;
   private inflight: AbortController | null = null;
-  private readonly d: AiInventoryDeps;
-  constructor(d: AiInventoryDeps) { this.d = d; }
+  private readonly d: InventoryDeps<T>;
+  constructor(d: InventoryDeps<T>) { this.d = d; }
 
   async refresh(remote: string | null): Promise<void> {
     this.inflight?.abort();
@@ -77,3 +77,6 @@ export class AiInventory {
 
   dispose(): void { this.inflight?.abort(); }
 }
+
+/** The AI inventory's rows of one folder. */
+export class AiInventory extends Inventory<IdeAiItem> {}

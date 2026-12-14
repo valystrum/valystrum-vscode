@@ -50,6 +50,7 @@
     "branchChars": 255,
     "reasonChars": 2000,
     "aiInventoryRows": 200,
+    "cryptoInventoryRows": 200,
     "perMinute": {
       "address": 300,
       "connection": 120,
@@ -1281,7 +1282,8 @@
                 "bom",
                 "exceptions",
                 "explain",
-                "ai-inventory"
+                "ai-inventory",
+                "crypto-inventory"
               ]
             }
           }
@@ -1412,6 +1414,101 @@
                 "provider",
                 "review",
                 "format"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "repository",
+          "items",
+          "truncated"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "GET /api/ide/crypto-inventory": {
+      "query": [
+        "repo",
+        "remote"
+      ],
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repository": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "fullName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "fullName"
+            ],
+            "additionalProperties": false
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "algorithm",
+                    "certificate",
+                    "key_material",
+                    "protocol"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "pqClass": {
+                  "type": "string",
+                  "enum": [
+                    "broken",
+                    "quantum_vulnerable",
+                    "quantum_resilient",
+                    "unknown"
+                  ]
+                },
+                "weak": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "review": {
+                  "type": "string",
+                  "enum": [
+                    "unreviewed",
+                    "approved",
+                    "dismissed"
+                  ]
+                },
+                "expires": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "name",
+                "pqClass",
+                "weak",
+                "review",
+                "expires"
               ],
               "additionalProperties": false
             }

@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { AI_INVENTORY_NOTE, describeAiItem, groupAiByProvider } from "../core/ai-inventory.ts";
+import { CRYPTO_NOTE, describeCryptoItem, groupCryptoByClass } from "../core/crypto-inventory.ts";
 import { bomOf, describeBomPackage, PACKAGES_NOTE, type BomPackage } from "../core/bom.ts";
 import { plainLabel } from "../core/model.ts";
 import type { Controller, FolderState } from "./controller.ts";
@@ -10,6 +11,21 @@ type Node =
   | { t: "group"; label: string; icon: string; count?: number; open: boolean; children: Node[] }
   | { t: "package"; p: BomPackage }
   | { t: "ai"; name: string; detail: string; review: "unreviewed" | "approved" | "dismissed" };
+
+type Row = { name: string; detail: string; review: "unreviewed" | "approved" | "dismissed" };
+const rowGroup = (label: string, icon: string, rows: Row[]): Node => ({ t: "group", label, icon, count: rows.length, open: false, children: rows.map((r) => ({ t: "ai", ...r }) as Node) });
+
+/** One inventory as a group: its row groups, "and more" past what the door answers, or why there are none. */
+function inventoryNode(label: string, icon: string, inv: { items: unknown[]; loaded: boolean; truncated: boolean; problem: string | null }, rows: Node[], none: string, note: string): Node {
+  const children: Node[] = [
+    ...(inv.problem && !inv.loaded ? [{ t: "info", label: "Could not be read", description: inv.problem, icon: "warning", tooltip: inv.problem } as Node] : []),
+    ...(inv.loaded && rows.length === 0 ? [{ t: "info", label: none, icon: "pass", tooltip: note } as Node] : []),
+    ...rows,
+    ...(inv.truncated ? [{ t: "info", label: "and more in Valystrum", description: `first ${inv.items.length} shown`, icon: "ellipsis" } as Node] : []),
+    { t: "info", label: "About this list", description: "read only", icon: "info", tooltip: note } as Node,
+  ];
+  return { t: "group", label, icon, count: inv.loaded && !inv.truncated ? inv.items.length : undefined, open: true, children };
+}
 
 /**
  * The bill of materials view: what the last CI scan of the repository says about its packages and what its AI inventory
@@ -92,20 +108,19 @@ export class BomTree implements vscode.TreeDataProvider<Node>, vscode.Disposable
       ],
     });
     if (this.c.offers("aiInventory")) out.push(this.inventoryOf(f));
+    if (this.c.offers("cryptoInventory")) out.push(this.cryptoOf(f));
     return out;
   }
 
-  /** The AI inventory group: the rows under their provider, each in the platform's order (kind, then name), "and more" past its 200, or why there are none. */
+  /** The AI inventory group: the rows under their provider, each in the platform's order (kind, then name). */
   private inventoryOf(f: FolderState): Node {
-    const inv = f.inventory;
-    const rows: Node[] = groupAiByProvider(inv.items).map((g) => ({ t: "group", label: g.label, icon: "organization", count: g.items.length, open: false, children: g.items.map((i) => ({ t: "ai", ...describeAiItem(i) }) as Node) }) as Node);
-    const children: Node[] = [
-      ...(inv.problem && !inv.loaded ? [{ t: "info", label: "Could not be read", description: inv.problem, icon: "warning", tooltip: inv.problem } as Node] : []),
-      ...(inv.loaded && rows.length === 0 ? [{ t: "info", label: "None in the AI inventory of this repository", icon: "pass", tooltip: AI_INVENTORY_NOTE } as Node] : []),
-      ...rows,
-      ...(inv.truncated ? [{ t: "info", label: "and more in Valystrum", description: `first ${inv.items.length} shown`, icon: "ellipsis" } as Node] : []),
-      { t: "info", label: "About this list", description: "read only", icon: "info", tooltip: AI_INVENTORY_NOTE } as Node,
-    ];
-    return { t: "group", label: "AI inventory", icon: "sparkle", count: inv.loaded && !inv.truncated ? inv.items.length : undefined, open: true, children } as Node;
+    const rows = groupAiByProvider(f.inventory.items).map((g) => rowGroup(g.label, "organization", g.items.map(describeAiItem)));
+    return inventoryNode("AI inventory", "sparkle", f.inventory, rows, "None in the AI inventory of this repository", AI_INVENTORY_NOTE);
+  }
+
+  /** The cryptography group: the rows under their post-quantum class, what to replace first at the top. */
+  private cryptoOf(f: FolderState): Node {
+    const rows = groupCryptoByClass(f.crypto.items).map((g) => rowGroup(g.label, "shield", g.items.map(describeCryptoItem)));
+    return inventoryNode("Cryptography", "lock", f.crypto, rows, "None in the cryptography inventory of this repository", CRYPTO_NOTE);
   }
 }
