@@ -5,7 +5,6 @@ import { isQuiet, since, SEVERITIES, type Finding, type Severity } from "../core
 import { credentialsSentence } from "../core/repo.ts";
 import type { Controller, FolderState } from "./controller.ts";
 import { HELP_CONNECT_CI } from "./controller.ts";
-import { fromRelative } from "./git.ts";
 
 type Node =
   | { t: "folder"; f: FolderState }
@@ -75,8 +74,8 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
         i.description = `${f.file}:${f.line}`;
         i.tooltip = `${f.title}\n${f.file}:${f.line}`;
         i.iconPath = new vscode.ThemeIcon(f.kind === "secret" ? "key" : "shield");
-        const root = n.f.git?.root ?? n.f.folder.uri;
-        i.command = { command: "vscode.open", title: "Open", arguments: [fromRelative(root, f.file), { selection: new vscode.Range(Math.max(0, f.line - 1), 0, Math.max(0, f.line - 1), 0) }] };
+        // Opens the finding's line, with how to fix it beside it.
+        i.command = { command: "valystrum.howToFix", title: "Open", arguments: [n] };
         // A finding in the register can be asked about and explained; a preview-only one cannot yet (core/explain.ts: registerIdOf).
         i.contextValue = f.register ? (isQuiet(f) ? "finding.register.quiet" : "finding.register") : "finding";
         return i;

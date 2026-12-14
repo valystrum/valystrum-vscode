@@ -5,8 +5,8 @@
  */
 import { HttpFailure, type Http } from "./http.ts";
 import {
-  CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, aiInventoryData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, isErrorCode, packagesData, refusalError, scanData, sessionData,
-  type ErrorCode, type ExceptionRequestBody, type IdeAiInventory, type IdeCryptoInventory, type IdeException, type IdeExceptions, type IdeExplanation, type IdeFeature, type IdeFindings, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
+  CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, adviceData, aiInventoryData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, isErrorCode, packagesData, refusalError, scanData, sessionData,
+  type ErrorCode, type ExceptionRequestBody, type IdeAdvice, type IdeAiInventory, type IdeCryptoInventory, type IdeException, type IdeExceptions, type IdeExplanation, type IdeFeature, type IdeFindings, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
 } from "./contract.ts";
 import type { Phase2Feature } from "./phase2.ts";
 import type { SessionManager } from "./session.ts";
@@ -154,6 +154,12 @@ export class IdeApi {
   /** Explain a finding in words, by the organisation's own AI provider (ADR-0224). The server stops waiting for the provider at 40 s. */
   explain(ref: RepoRef, findingId: string, signal?: AbortSignal): Promise<ApiResult<IdeExplanation>> {
     return this.request({ method: "POST", path: "/api/ide/explain", parse: explainData, timeoutMs: TIMEOUT_MS.explain, body: { findingId, ...refQuery(ref) }, signal, feature: "explain" });
+  }
+
+  /** Valystrum's advice for one code rule (ADR-0227). Only the rule id is sent. */
+  advice(rule: string, signal?: AbortSignal): Promise<ApiResult<{ rule: string; advice: IdeAdvice | null }>> {
+    const q = new URLSearchParams({ rule });
+    return this.request({ method: "GET", path: `/api/ide/advice?${q}`, parse: adviceData, timeoutMs: TIMEOUT_MS.read, signal, feature: "advice" });
   }
 
   /** Names and versions only. Never code. */

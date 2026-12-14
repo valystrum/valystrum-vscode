@@ -107,6 +107,12 @@
         "category": "Valystrum"
       },
       {
+        "command": "valystrum.howToFix",
+        "title": "How to fix this finding",
+        "category": "Valystrum",
+        "icon": "$(lightbulb)"
+      },
+      {
         "command": "valystrum.askToClose",
         "title": "Ask to close this finding",
         "category": "Valystrum",
@@ -158,6 +164,10 @@
       ],
       "commandPalette": [
         {
+          "command": "valystrum.howToFix",
+          "when": "valystrum.signedIn"
+        },
+        {
           "command": "valystrum.askToClose",
           "when": "valystrum.signedIn && valystrum.exceptionsAvailable"
         },
@@ -171,6 +181,16 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "valystrum.howToFix",
+          "when": "view == valystrum.findings && viewItem =~ /^finding/",
+          "group": "inline@0"
+        },
+        {
+          "command": "valystrum.howToFix",
+          "when": "view == valystrum.findings && viewItem =~ /^finding/",
+          "group": "valystrum@0"
+        },
         {
           "command": "valystrum.explain",
           "when": "view == valystrum.findings && viewItem =~ /^finding\\.register/ && valystrum.explainAvailable",

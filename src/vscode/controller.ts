@@ -1,11 +1,13 @@
 import * as vscode from "vscode";
+import { AdviceBook, adviceHtml } from "../core/advice.ts";
 import { IdeApi, type Failure } from "../core/api.ts";
 import { readSnapshot, type Snapshot } from "../core/cache.ts";
-import { IDE_BETA, LIMITS, type IdeSession } from "../core/contract.ts";
+import { IDE_BETA, LIMITS, type IdeAdvice, type IdeSession } from "../core/contract.ts";
 import { AiInventory } from "../core/ai-inventory.ts";
 import { CryptoInventory } from "../core/crypto-inventory.ts";
 import { checkReason, ExceptionRequests, KIND_LABEL, requestFor, type ExceptionKind } from "../core/exceptions.ts";
-import { explainRefusal, registerIdOf } from "../core/explain.ts";
+import { explainRefusal, explanationHtml, registerIdOf } from "../core/explain.ts";
+import { versionFix } from "../core/fix-version.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, plainLabel, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
@@ -20,7 +22,7 @@ import { CLIENT_KEY, signIn, signOut } from "./auth.ts";
 import { changedFiles, discoverGit, fromRelative, isIgnored, relativeTo, type GitInfo } from "./git.ts";
 import { registerMcp, type McpRegistration } from "./mcp.ts";
 import { BomTree } from "./bom-tree.ts";
-import { showExplanation, type ExplainPanel } from "./explain-panel.ts";
+import { showPage, type ExplainPanel } from "./explain-panel.ts";
 import { diagnosticSeverity, hoverFor, packageMessage, safeLink, toDiagnostic } from "./present.ts";
 import { FileRefreshLock, SecretSessionStore } from "./session-store.ts";
 import { readSettings, type Settings } from "./settings.ts";
@@ -109,6 +111,10 @@ export class Controller implements vscode.Disposable {
   private told = new Set<string>();
   private signingIn: vscode.CancellationTokenSource | null = null;
   private explainPanel: ExplainPanel | null = null;
+  private advicePanel: ExplainPanel | null = null;
+  private adviceBook: AdviceBook | null = null;
+  /** The last finding asked about: a slower, older answer does not replace it. */
+  private adviceTurn = 0;
   private lastContext = new Map<string, boolean>();
 
   constructor(context: vscode.ExtensionContext, http: Http = fetchHttp) {
@@ -158,6 +164,7 @@ export class Controller implements vscode.Disposable {
     this.packages?.forget();
     this.api = null;
     this.packages = null;
+    this.adviceBook = null;
     this.organisation = null;
     if (!base) return;
     this.store = new SecretSessionStore(this.context.secrets, () => this.settings.baseUrl);
@@ -169,6 +176,8 @@ export class Controller implements vscode.Disposable {
     });
     this.api = new IdeApi({ baseUrl: base, http: this.http, session: this.session, clientVersion: String(this.context.extension.packageJSON.version ?? "0.0.0") });
     this.packages = new PackageChecker(this.api);
+    const api = this.api;
+    this.adviceBook = new AdviceBook((rule) => api.advice(rule));
   }
 
   private async onSettings(): Promise<void> {
@@ -295,7 +304,7 @@ export class Controller implements vscode.Disposable {
   async refreshAll(force: boolean): Promise<void> {
     if (!this.signedIn || !vscode.workspace.isTrusted) return;
     // A person's own refresh asks again what this Valystrum offers: it may have been updated since a route answered "no such route".
-    if (force) { this.api?.unavailable.clear(); await this.loadSession(); }
+    if (force) { this.api?.unavailable.clear(); this.adviceBook?.forget(); await this.loadSession(); }
     for (const f of this.folders.values()) {
       if (!force && Date.now() - f.lastRead < POLL_MS) continue;
       f.lastRead = Date.now();
@@ -318,6 +327,7 @@ export class Controller implements vscode.Disposable {
     this.diagnostics.clear();
     this.packageDiagnostics.clear();
     this.packages?.forget();
+    this.adviceBook?.forget();
     this.problem = null;
   }
 
@@ -500,7 +510,8 @@ export class Controller implements vscode.Disposable {
     );
     this.updatePhase2();
     if (r.ok && "data" in r) {
-      this.explainPanel = showExplanation(this.explainPanel, { title: hit.finding.title || hit.finding.ruleId, file: hit.finding.file, line: hit.finding.line }, r.data);
+      const subject = { title: hit.finding.title || hit.finding.ruleId, file: hit.finding.file, line: hit.finding.line };
+      this.explainPanel = showPage(this.explainPanel, { viewType: "valystrum.explain", title: "Valystrum: explanation" }, explanationHtml(subject, r.data));
       return;
     }
     if (!r.ok && r.failure.kind === "cancelled") return;
@@ -508,21 +519,75 @@ export class Controller implements vscode.Disposable {
     void vscode.window.showWarningMessage(`Valystrum: ${r.ok ? "Valystrum did not answer." : explainRefusal(r.failure)}`);
   }
 
-  /** The quick fixes of a line a finding marks: ask to close it, explain it. Only for a finding in the register, and only where the server offers it. */
+  /**
+   * "How to fix this finding": what was found and how to fix it, beside the file. From the side panel the finding's line
+   * is opened first. A server without the advice feature, or with none for the rule, leaves what the finding already says.
+   */
+  async howToFix(arg?: unknown): Promise<void> {
+    if (!this.guard()) return;
+    const hit = this.findingFrom(arg);
+    if (!hit) { void vscode.window.showInformationMessage("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
+    const { f, finding } = hit;
+    const turn = ++this.adviceTurn;
+    if (arg && typeof arg === "object" && "t" in arg) {
+      const line = Math.max(0, finding.line - 1);
+      await vscode.commands.executeCommand("vscode.open", fromRelative(f.git?.root ?? f.folder.uri, finding.file), { selection: new vscode.Range(line, 0, line, 0) });
+    }
+    let advice: IdeAdvice | null = null;
+    let note: string | null = null;
+    if (this.api && this.adviceBook && supports(this.api, "advice")) {
+      const r = await this.adviceBook.of(finding.ruleId);
+      advice = r.advice;
+      if (r.failure?.kind === "signed_out") void this.onSecretsChanged();
+      if (r.failure) note = `Valystrum's advice for this rule could not be read. ${r.failure.message}`;
+      else if (!advice) note = "Valystrum has no further advice for this rule.";
+    }
+    if (turn !== this.adviceTurn || !this.signedIn) return;
+    const link = safeLink(finding.register?.url, this.settings.baseUrl)?.toString() ?? null;
+    this.advicePanel = showPage(this.advicePanel, { viewType: "valystrum.advice", title: "Valystrum: how to fix" }, adviceHtml(finding, advice, { note, link }));
+  }
+
+  /**
+   * The quick fixes of a marked line. On a finding: how to fix it, and, for one in the register and where the server offers
+   * it, explain it and ask to close it. On a vulnerable package of a manifest: change to the fixed version, when one is safe.
+   */
   private codeActions(doc: vscode.TextDocument, ctx: vscode.CodeActionContext): vscode.CodeAction[] {
     if (!this.signedIn || !this.api) return [];
+    const out: vscode.CodeAction[] = this.versionActions(doc, ctx);
     const hit = this.folderOf(doc.uri);
-    if (!hit) return [];
-    const out: vscode.CodeAction[] = [];
+    if (!hit) return out;
     const seen = new Set<string>();
     for (const d of ctx.diagnostics) {
       if (d.source !== "Valystrum") continue;
       const rule = typeof d.code === "object" ? String(d.code.value) : String(d.code ?? "");
       const finding = hit.f.repo.forFile(hit.rel, "low", true).find((x) => x.ruleId === rule && Math.max(0, x.line - 1) === d.range.start.line);
-      if (!finding?.register || seen.has(finding.key)) continue;
+      if (!finding || seen.has(finding.key)) continue;
       seen.add(finding.key);
+      out.push(this.action("Valystrum: how to fix this", "valystrum.howToFix", finding, d));
+      if (!finding.register) continue;
       if (supports(this.api, "explain")) out.push(this.action("Valystrum: explain this finding", "valystrum.explain", finding, d));
       if (supports(this.api, "exceptionRequests") && !isQuiet(finding)) out.push(this.action("Valystrum: ask to close this finding", "valystrum.askToClose", finding, d));
+    }
+    return out;
+  }
+
+  /** An edit of the manifest's text to the version that fixes its advisories (core/fix-version.ts). Nothing is installed. */
+  private versionActions(doc: vscode.TextDocument, ctx: vscode.CodeActionContext): vscode.CodeAction[] {
+    const marked = ctx.diagnostics.filter((d) => d.source === "Valystrum packages" && d.code);
+    if (!marked.length || !this.packages) return [];
+    const text = doc.getText();
+    const refs = readPackages(doc.uri.path, text);
+    const out: vscode.CodeAction[] = [];
+    for (const d of marked) {
+      // The package still where it was underlined: once it moved, no fix is offered until the file is checked again.
+      const ref = refs.find((r) => r.line === d.range.start.line && r.start === d.range.start.character && r.end === d.range.end.character);
+      const fix = ref && versionFix(doc.uri.path, text, ref, this.packages.advisoriesOf(ref).map((a) => a.fixedVersion));
+      if (!ref || !fix) continue;
+      const a = new vscode.CodeAction(`Valystrum: change ${plainLabel(ref.name)} to ${fix.text}${fix.newMajor ? " (a new major version)" : ""}`, vscode.CodeActionKind.QuickFix);
+      a.diagnostics = [d];
+      a.edit = new vscode.WorkspaceEdit();
+      a.edit.replace(doc.uri, new vscode.Range(fix.line, fix.start, fix.line, fix.end), fix.text);
+      out.push(a);
     }
     return out;
   }
@@ -727,6 +792,7 @@ export class Controller implements vscode.Disposable {
       setOpenExternal: (fn: (uri: vscode.Uri) => Thenable<boolean>) => { this.openExternal = fn; },
       setPrompts: (p: Prompts) => { this.prompts = p; },
       explanation: () => this.explainPanel?.lastHtml ?? null,
+      recommendation: () => this.advicePanel?.lastHtml ?? null,
       organisation: () => this.organisation,
       flush: async () => { clearTimeout(this.renderTimer); this.render(); },
       session: () => this.store.read(),

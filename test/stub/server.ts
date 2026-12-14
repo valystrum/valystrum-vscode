@@ -37,6 +37,8 @@ export interface StubConfig {
   /** The AI inventory rows the stub holds (kind, name, provider, review, format) and whether the answer says there are more. */
   aiItems: Array<{ kind: string; name: string; provider: string | null; review: string; format: string | null }>;
   aiTruncated: boolean;
+  /** Advice by rule id (ADR-0227); a rule not listed answers null. */
+  advice: Record<string, { what: string; why: string; fix: string; bad: string; good: string }>;
 }
 
 export const sampleFindings = (repo = "acme/web") => ({
@@ -74,13 +76,16 @@ const defaults = (): StubConfig => ({
   requests: [],
   older: false,
   explain: { status: 200, body: { ok: true, data: { explanation: "The query is built from the name the caller sends, so a quote in it changes the query.\n\nUse a parameterised query.\n\nWritten by AI (Mistral AI, model mistral-large-latest) from what Valystrum holds about this finding, not from your code. It may be wrong: check it before you rely on it.", provider: "Mistral AI, model mistral-large-latest", generatedAt: "2026-12-11T10:00:00.000Z" } } },
-  features: ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory"],
+  features: ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory", "advice"],
   aiItems: [
     { kind: "model", name: "gpt-4o", provider: "OpenAI", review: "unreviewed", format: null },
     { kind: "model_file", name: "weights.pkl", provider: null, review: "unreviewed", format: "pickle" },
     { kind: "sdk", name: "openai", provider: "OpenAI", review: "approved", format: null },
   ],
   aiTruncated: false,
+  advice: {
+    "js.sql-injection": { what: "A query is built from text <b>as sent</b>.", why: "A caller can change the query.", fix: "Pass the value as a parameter.", bad: "db.query(\"SELECT \" + name);\n", good: "db.query(\"SELECT ?\", [name]); // [run](command:workbench.action.terminal.new)" },
+  },
 });
 
 /** The skeleton the platform compares a client_name by (app/lib/oauth/client-name.ts), in short: lookalikes of i, l and 1 fold together. */
@@ -227,7 +232,7 @@ export async function startStub(): Promise<{ url: string; port: number; close():
       if (!a || a.expires < Date.now() || a.grant.revoked) return json(res, 401, { ok: false, error: { code: "invalid_token", message: "Sign in to Valystrum again from your editor." } }, h);
 
       // The routes v0.56.0 added: an older Valystrum answers 404 with no body.
-      const newRoute = path === "/api/ide/session" || path === "/api/ide/exception-requests" || path === "/api/ide/explain" || path === "/api/ide/ai-inventory" || path === "/api/ide/crypto-inventory";
+      const newRoute = path === "/api/ide/session" || path === "/api/ide/exception-requests" || path === "/api/ide/explain" || path === "/api/ide/ai-inventory" || path === "/api/ide/crypto-inventory" || path === "/api/ide/advice";
       if (config.older && newRoute) { res.writeHead(404); return res.end(); }
       const refuse = (status: number, code: string, message: string) => json(res, status, { ok: false, error: { code, message } }, h);
       /** The repository a request names by `repo` or by `remote`, or the refusal the platform gives. */
@@ -272,6 +277,7 @@ export async function startStub(): Promise<{ url: string; port: number; close():
         if (!config.knownRepos.some((r) => r.toLowerCase() === String(repo).toLowerCase())) return refuse(404, "unknown_repository", "Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan.");
         return json(res, 200, { ok: true, data: { repository: { id: "r1", fullName: String(repo) }, items: config.aiItems, truncated: config.aiTruncated } }, h);
       }
+      if (path === "/api/ide/advice" && req.method === "GET") return json(res, 200, { ok: true, data: { rule: query["rule"] ?? "", advice: config.advice[query["rule"] ?? ""] ?? null } }, h);
       if (path === "/api/ide/explain" && req.method === "POST") {
         const b = (entry.body ?? {}) as Record<string, unknown>;
         if (named(b["repo"], b["remote"]) === null) return;

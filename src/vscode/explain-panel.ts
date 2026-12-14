@@ -1,16 +1,13 @@
 import * as vscode from "vscode";
-import { explanationHtml, type ExplainSubject } from "../core/explain.ts";
-import type { IdeExplanation } from "../core/contract.ts";
 
 export interface ExplainPanel { panel: vscode.WebviewPanel; lastHtml: string }
 
 /**
- * The read-only panel an explanation is shown in. The page has no script and a policy that allows none (core/explain.ts),
- * the panel can run no command and read no local file, and everything the answer says is escaped text. One panel is
- * reused, so explaining another finding replaces the first.
+ * The read-only panel an explanation or a finding's fix advice is shown in. The page has no script and a policy that
+ * allows none (core/explain.ts: page), the panel can run no command and read no local file, and everything the server says
+ * is escaped text. One panel of a kind is reused, so the next finding replaces the one before.
  */
-export function showExplanation(existing: ExplainPanel | null, subject: ExplainSubject, answer: IdeExplanation): ExplainPanel {
-  const html = explanationHtml(subject, answer);
+export function showPage(existing: ExplainPanel | null, kind: { viewType: string; title: string }, html: string): ExplainPanel {
   if (existing) {
     try {
       existing.panel.webview.html = html;
@@ -19,7 +16,7 @@ export function showExplanation(existing: ExplainPanel | null, subject: ExplainS
       return existing;
     } catch { /* the panel was closed meanwhile: make a new one */ }
   }
-  const panel = vscode.window.createWebviewPanel("valystrum.explain", "Valystrum: explanation", { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, {
+  const panel = vscode.window.createWebviewPanel(kind.viewType, kind.title, { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, {
     enableScripts: false,
     enableCommandUris: false,
     enableForms: false,

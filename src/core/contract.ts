@@ -178,9 +178,9 @@ export type IdeExceptions = Infer<typeof exceptionsData>;
 
 /**
  * The features the platform can offer this organisation now (ADR-0220 amendment of 2026-12-11, ADR-0224). The platform
- * names them "bom", "exceptions" (the request to close a finding), "explain", "ai-inventory" and "crypto-inventory".
+ * names them "bom", "exceptions" (the request to close a finding), "explain", "ai-inventory", "crypto-inventory" and "advice".
  */
-export const IDE_FEATURES = ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory"] as const;
+export const IDE_FEATURES = ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory", "advice"] as const;
 export type IdeFeature = (typeof IDE_FEATURES)[number];
 
 /**
@@ -239,6 +239,10 @@ export type IdeCryptoItem = IdeCryptoInventory["items"][number];
  */
 export const explainData = obj({ explanation: str, provider: str, generatedAt: str });
 export type IdeExplanation = Infer<typeof explainData>;
+
+/** ADR-0227: Valystrum's own fixed advice for one code rule, `GET /api/ide/advice?rule=`; null when it has none. Plain text. */
+export const adviceData = obj({ rule: str, advice: nullable(obj({ what: str, why: str, fix: str, bad: str, good: str })) });
+export type IdeAdvice = NonNullable<Infer<typeof adviceData>["advice"]>;
 
 /** The `error` of a refusal: `{ ok: false, error: { code, message, retryAfter? } }`. */
 export const refusalError = obj({ code: str, message: str, retryAfter: optional(num) });

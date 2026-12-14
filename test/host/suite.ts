@@ -11,10 +11,11 @@ const MARKER = "CONTENT_MARKER_7f3a";
 
 type Found = { key: string; ruleId: string; title: string; file: string; line: number; register: { id: string } | null };
 type TestApi = {
-  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void>; offers(f: "bom" | "exceptionRequests" | "explain" | "aiInventory" | "cryptoInventory"): boolean };
+  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void>; offers(f: "bom" | "exceptionRequests" | "explain" | "aiInventory" | "cryptoInventory" | "advice"): boolean };
   setOpenExternal(fn: (uri: vscode.Uri) => Thenable<boolean>): void;
   setPrompts(p: { pickKind(title: string): Thenable<"false_positive" | "accepted_risk" | undefined>; askReason(validate: (v: string) => string | undefined): Thenable<string | undefined> }): void;
   explanation(): string | null;
+  recommendation(): string | null;
   organisation(): { id: string; slug: string; name: string } | null;
   session(): Promise<{ tokens: { accessToken: string; refreshToken: string }; baseUrl: string } | null>;
   mcpAvailable(): boolean;
@@ -378,18 +379,53 @@ test("the cryptography inventory is read by the folder's remote, from the sessio
   assert.deepEqual((await calls("/api/ide/crypto-inventory"))[0]!.query, { remote: "https://github.com/acme/web.git" });
 });
 
+test("How to fix: on the lightbulb and from a finding in the panel, with the rule's advice as text, sending the rule id only", async () => {
+  const d = await waitFor("a finding on src/a.ts", () => diags("src/a.ts")[0]);
+  const actions = (await vscode.commands.executeCommand("vscode.executeCodeActionProvider", file("src/a.ts"), d.range)) as vscode.CodeAction[];
+  assert.ok(actions.some((a) => a.title === "Valystrum: how to fix this"), JSON.stringify(actions.map((a) => a.title)));
+
+  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")!;
+  // As the side panel gives it: its node, so the finding's line is opened too.
+  await vscode.commands.executeCommand("valystrum.howToFix", { t: "finding", finding: f });
+  assert.equal(vscode.window.activeTextEditor!.document.uri.fsPath.toLowerCase(), file("src/a.ts").fsPath.toLowerCase());
+  assert.equal(vscode.window.activeTextEditor!.selection.active.line, f.line - 1);
+  const html = api.recommendation()!;
+  for (const want of ["What was found", "Why it matters", "How to fix it", "Bad example", "Good example", "CWE-89", "A caller can change the query.", "&lt;b&gt;as sent&lt;/b&gt;", `href="${STUB}/next/findings/f1"`]) assert.ok(html.includes(want), want);
+  assert.ok(!/<script|<b>|href="command:/i.test(html), "nothing of the server's text is markup");
+  const read = await calls("/api/ide/advice");
+  assert.deepEqual(read.map((l) => [l.method, l.query, l.body]), [["GET", { rule: "js.sql-injection" }, undefined]]);
+  await vscode.commands.executeCommand("valystrum.howToFix", { finding: f });
+  assert.equal((await calls("/api/ide/advice")).length, 1, "kept in memory by rule");
+});
+
+test("a vulnerable package of a manifest offers the change to the fixed version, as a text edit", async () => {
+  const doc = await vscode.workspace.openTextDocument(file("package.json"));
+  await vscode.window.showTextDocument(doc);
+  const d = await waitFor("a package diagnostic", () => diags("package.json", "Valystrum packages").find((x) => x.message.includes("lodash")));
+  const actions = (await vscode.commands.executeCommand("vscode.executeCodeActionProvider", doc.uri, d.range)) as vscode.CodeAction[];
+  const fix = actions.find((a) => a.title === "Valystrum: change lodash to 4.17.21");
+  assert.ok(fix?.edit, JSON.stringify(actions.map((a) => a.title)));
+  assert.equal(await vscode.workspace.applyEdit(fix.edit), true);
+  assert.equal(doc.lineAt(2).text, '    "lodash": "4.17.21"');
+  await vscode.commands.executeCommand("workbench.action.files.revert");
+});
+
 test("a session that lists only some features hides the others, without asking for them", async () => {
   await control("config", { features: ["bom"] });
   try {
     const before = (await log()).length;
     await vscode.commands.executeCommand("valystrum.refresh");
-    await waitFor("the other features off", () => !api.controller.offers("explain") && !api.controller.offers("exceptionRequests") && !api.controller.offers("aiInventory"));
+    await waitFor("the other features off", () => !api.controller.offers("explain") && !api.controller.offers("exceptionRequests") && !api.controller.offers("aiInventory") && !api.controller.offers("advice"));
     assert.equal(api.controller.offers("bom"), true);
     await waitFor("the inventories emptied", () => !api.folders()[0]!.inventory.loaded && !api.folders()[0]!.crypto.loaded);
     const after = (await log()).slice(before);
     assert.ok(!after.some((l) => l.path === "/api/ide/exception-requests" || l.path === "/api/ide/explain"), "no call for a feature the session did not list");
+    // Without the advice feature the view shows what the finding already has, and asks nothing.
+    await vscode.commands.executeCommand("valystrum.howToFix", { finding: api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")! });
+    assert.ok(api.recommendation()!.includes("Use a parameterised query") && !api.recommendation()!.includes("Why it matters"));
+    assert.ok(!(await log()).slice(before).some((l) => l.path === "/api/ide/advice"), "advice is not asked for");
   } finally {
-    await control("config", { features: ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory"] });
+    await control("config", { features: ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory", "advice"] });
   }
   await vscode.commands.executeCommand("valystrum.refresh");
   await waitFor("all offered again", () => api.controller.offers("explain") && api.controller.offers("exceptionRequests") && api.controller.offers("aiInventory"));
@@ -402,7 +438,7 @@ test("a session with no list of features (an older Valystrum) is probed as befor
     await new Promise((r) => setTimeout(r, 600));
     assert.equal(api.controller.offers("explain") && api.controller.offers("exceptionRequests") && api.controller.offers("aiInventory"), true);
   } finally {
-    await control("config", { features: ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory"] });
+    await control("config", { features: ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory", "advice"] });
   }
 });
 

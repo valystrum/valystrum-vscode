@@ -63,15 +63,26 @@ export function bomOf(d: IdeFindings): Bom {
   };
 }
 
+/** A plain version: numbers and dots, so never a range, a pre-release or a word. */
+export const PLAIN_VERSION = /^v?\d+(\.\d+)*$/;
+export const majorOf = (v: string) => v.replace(/^v/, "").split(".")[0]!;
+export const compareVersions = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true });
+
+/** The one version that covers every fix given: all plain versions of one major line, the highest. Null when there is none. */
+export function safeTarget(fixed: readonly string[]): string | null {
+  const all = [...new Set(fixed)].sort(compareVersions);
+  return all.every((v) => PLAIN_VERSION.test(v)) && new Set(all.map(majorOf)).size === 1 ? all.at(-1)! : null;
+}
+
 /**
  * The fixes of a package's advisories as words. The highest one covers the others only when all are plain versions of one
  * major line: across majors (13.5.9 and 14.1.1) or with a pre-release, the higher one may still be open to the lower one's
  * advisory, so each is named.
  */
 function fixWords(fixed: string[]): string {
-  const all = [...new Set(fixed)].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
-  const oneLine = all.every((v) => /^v?\d+(\.\d+)*$/.test(v)) && new Set(all.map((v) => v.replace(/^v/, "").split(".")[0])).size === 1;
-  return oneLine || all.length === 1 ? `fixed in ${all.at(-1)}` : `fixes differ by advisory: ${all.join(", ")}`;
+  const all = [...new Set(fixed)].sort(compareVersions);
+  const one = safeTarget(all) ?? (all.length === 1 ? all[0]! : null);
+  return one ? `fixed in ${one}` : `fixes differ by advisory: ${all.join(", ")}`;
 }
 
 /** One line for a package: its advisories and what the licence policy says. Plain text. */

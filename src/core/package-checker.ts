@@ -37,6 +37,9 @@ export class PackageChecker {
 
   forget(): void { this.memory.clear(); this.unansweredMemory.clear(); }
 
+  /** What the last check answered for this package, without asking again. */
+  advisoriesOf(ref: PackageRef): Advisory[] { return this.memory.get(packageKey(ref))?.advisories ?? []; }
+
   async check(refs: readonly PackageRef[], signal?: AbortSignal): Promise<PackageCheckResult> {
     const all = distinct(refs);
     const wanted = all.slice(0, PACKAGES_PER_FILE_MAX);

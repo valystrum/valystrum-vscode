@@ -50,24 +50,30 @@ export function explanationText(s: ExplainSubject, e: IdeExplanation): string {
   return [EXPLAIN_NOTICE, "", `${s.title} (${s.file}:${s.line})`, "", e.explanation.trim(), "", `Provider: ${e.provider}. Generated ${e.generatedAt}.`].join("\n");
 }
 
-/** The page of the read-only panel. No script, no link, no image; the answer inside a `pre` that wraps. */
-export function explanationHtml(s: ExplainSubject, e: IdeExplanation): string {
+/** A read-only page: a policy that allows no script, no image and no connection. `body` is markup the caller has escaped. */
+export function page(title: string, body: string): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
-<title>Explain</title>
+<title>${escapeHtml(title)}</title>
 <style>
 body { font-family: var(--vscode-font-family, sans-serif); color: var(--vscode-foreground); padding: 1em 1.5em; line-height: 1.5; }
 .notice { border-left: 3px solid var(--vscode-editorWarning-foreground, #cca700); padding: .25em .75em; margin: 0 0 1em; }
 .where, .meta { color: var(--vscode-descriptionForeground); }
 pre { white-space: pre-wrap; word-wrap: break-word; font-family: var(--vscode-font-family, sans-serif); font-size: inherit; margin: 1em 0; }
+pre.code { font-family: var(--vscode-editor-font-family, monospace); background: var(--vscode-textCodeBlock-background, transparent); padding: .75em; }
 </style></head>
 <body>
-<p class="notice">${escapeHtml(EXPLAIN_NOTICE)}</p>
+${body}
+</body></html>
+`;
+}
+
+/** The page of the explanation panel. No link; the answer inside a `pre` that wraps. */
+export function explanationHtml(s: ExplainSubject, e: IdeExplanation): string {
+  return page("Explain", `<p class="notice">${escapeHtml(EXPLAIN_NOTICE)}</p>
 <h2>${escapeHtml(s.title)}</h2>
 <p class="where">${escapeHtml(`${s.file}:${s.line}`)}</p>
 <pre>${escapeHtml(e.explanation.trim())}</pre>
-<p class="meta">${escapeHtml(`Provider: ${e.provider}. Generated ${e.generatedAt}.`)}</p>
-</body></html>
-`;
+<p class="meta">${escapeHtml(`Provider: ${e.provider}. Generated ${e.generatedAt}.`)}</p>`);
 }

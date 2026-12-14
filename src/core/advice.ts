@@ -1,0 +1,50 @@
+/**
+ * How to fix a finding: what the finding itself says, with Valystrum's own advice for its rule where the session offers it
+ * (`GET /api/ide/advice`, ADR-0227; only the rule id is sent). Everything shown is escaped text on a page that runs no
+ * script and no command (core/explain.ts: page). The one link is the finding's page, already checked by the caller to be on
+ * the server the person signed in to.
+ */
+import type { ApiResult, Failure } from "./api.ts";
+import type { IdeAdvice } from "./contract.ts";
+import { escapeHtml, page } from "./explain.ts";
+import { describeProvenance, type Finding } from "./model.ts";
+
+/** The advice of each rule asked for, kept in memory. A failure is not kept, so the next look asks again. */
+export class AdviceBook {
+  private readonly memory = new Map<string, IdeAdvice | null>();
+  private readonly read: (rule: string) => Promise<ApiResult<{ advice: IdeAdvice | null }>>;
+  constructor(read: AdviceBook["read"]) { this.read = read; }
+
+  forget(): void { this.memory.clear(); }
+
+  async of(rule: string): Promise<{ advice: IdeAdvice | null; failure?: Failure }> {
+    const known = this.memory.get(rule);
+    if (known !== undefined) return { advice: known };
+    const r = await this.read(rule);
+    if (!r.ok) return { advice: null, failure: r.failure };
+    if (!("data" in r)) return { advice: null };
+    this.memory.set(rule, r.data.advice);
+    return { advice: r.data.advice };
+  }
+}
+
+const section = (heading: string, ...texts: string[]): string => {
+  const body = [...new Set(texts.map((t) => t.trim()).filter(Boolean))].map((t) => `<pre>${escapeHtml(t)}</pre>`).join("\n");
+  return body ? `<h3>${escapeHtml(heading)}</h3>\n${body}` : "";
+};
+const example = (heading: string, code: string): string => (code.trim() ? `<h3>${escapeHtml(heading)}</h3>\n<pre class="code">${escapeHtml(code.trimEnd())}</pre>` : "");
+
+export function adviceHtml(f: Finding, advice: IdeAdvice | null, o: { note: string | null; link: string | null }): string {
+  return page("How to fix", [
+    `<h2>${escapeHtml(f.title || f.ruleId)}</h2>`,
+    `<p class="where">${escapeHtml(`${f.file}:${f.line}, ${f.severity} severity, ${describeProvenance(f.provenance)}`)}</p>`,
+    o.note ? `<p class="notice">${escapeHtml(o.note)}</p>` : "",
+    section("What was found", f.message, advice?.what ?? ""),
+    section("Why it matters", advice?.why ?? ""),
+    section("How to fix it", advice?.fix ?? "", f.fix),
+    example("Bad example", advice?.bad ?? ""),
+    example("Good example", advice?.good ?? ""),
+    `<p class="meta">${escapeHtml([f.cwe, `Rule ${f.ruleId}`].filter(Boolean).join(". "))}</p>`,
+    o.link ? `<p><a href="${escapeHtml(o.link)}">Open in Valystrum</a></p>` : "",
+  ].filter(Boolean).join("\n"));
+}
