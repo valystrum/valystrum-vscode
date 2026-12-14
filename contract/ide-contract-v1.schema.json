@@ -46,6 +46,7 @@
     "packages": 500,
     "pathChars": 1024,
     "repoChars": 300,
+    "ruleChars": 200,
     "remoteChars": 500,
     "branchChars": 255,
     "reasonChars": 2000,
@@ -1283,7 +1284,8 @@
                 "exceptions",
                 "explain",
                 "ai-inventory",
-                "crypto-inventory"
+                "crypto-inventory",
+                "advice"
               ]
             }
           }
@@ -1521,6 +1523,60 @@
           "repository",
           "items",
           "truncated"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "GET /api/ide/advice": {
+      "query": [
+        "rule"
+      ],
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string"
+          },
+          "advice": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "what": {
+                    "type": "string"
+                  },
+                  "why": {
+                    "type": "string"
+                  },
+                  "fix": {
+                    "type": "string"
+                  },
+                  "bad": {
+                    "type": "string"
+                  },
+                  "good": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "what",
+                  "why",
+                  "fix",
+                  "bad",
+                  "good"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "rule",
+          "advice"
         ],
         "additionalProperties": false
       }

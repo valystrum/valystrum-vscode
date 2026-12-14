@@ -29,7 +29,7 @@ describe("the pinned platform contract", () => {
     const stable = (v: unknown): string => Array.isArray(v) ? `[${v.map(stable).join(",")}]`
       : v && typeof v === "object" ? `{${Object.entries(v as Record<string, unknown>).filter(([, x]) => x !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => `${JSON.stringify(k)}:${stable(x)}`).join(",")}}`
         : JSON.stringify(v);
-    assert.equal(createHash("sha256").update(stable(pinned)).digest("hex"), "a203f727fe036a4777c3d548825930683dd13018865ec85dda01def25f22d658");
+    assert.equal(createHash("sha256").update(stable(pinned)).digest("hex"), "d3a4933732b9793788886de55d38bb6540642d3b87fcdb8622e431c3c4ea754c");
   });
 
   it("is version 1, the version this extension speaks, and its version header names are the ones the platform defines", () => {
