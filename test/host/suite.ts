@@ -11,7 +11,7 @@ const MARKER = "CONTENT_MARKER_7f3a";
 
 type Found = { key: string; ruleId: string; title: string; file: string; line: number; register: { id: string } | null };
 type TestApi = {
-  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void>; offers(f: "bom" | "exceptionRequests" | "explain" | "aiInventory"): boolean };
+  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void>; offers(f: "bom" | "exceptionRequests" | "explain" | "aiInventory" | "cryptoInventory"): boolean };
   setOpenExternal(fn: (uri: vscode.Uri) => Thenable<boolean>): void;
   setPrompts(p: { pickKind(title: string): Thenable<"false_positive" | "accepted_risk" | undefined>; askReason(validate: (v: string) => string | undefined): Thenable<string | undefined> }): void;
   explanation(): string | null;
