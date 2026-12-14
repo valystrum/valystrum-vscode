@@ -67,10 +67,12 @@ export function bomOf(d: IdeFindings): Bom {
 export function describeBomPackage(p: BomPackage): string {
   const parts: string[] = [];
   if (p.advisories.length) {
-    const fixes = [...new Set(p.advisories.map((a) => a.fixedVersion).filter(Boolean))];
+    // The highest of the fixed versions is the one that fixes every advisory that has a fix.
+    const fix = p.advisories.map((a) => a.fixedVersion).filter(Boolean).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1);
+    const unfixed = p.advisories.filter((a) => !a.fixedVersion).length;
     parts.push(`${p.advisories.length} ${p.advisories.length === 1 ? "advisory" : "advisories"}, worst ${p.worst}`);
     if (p.advisories.some((a) => a.kev)) parts.push("known exploited");
-    parts.push(fixes.length ? `fixed in ${fixes.join(" or ")}` : "no fixed version known");
+    parts.push(fix ? `fixed in ${fix}${unfixed ? `, ${unfixed} without a fix` : ""}` : "no fixed version known");
   }
   parts.push(`licence ${p.licence || "not reported"}${concern(p.licenceRisk) ? `: ${p.licenceRisk.trim().toLowerCase()} risk` : ""}`);
   return parts.join(", ");

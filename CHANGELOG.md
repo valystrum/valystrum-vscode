@@ -3,6 +3,11 @@
 Versions follow [SemVer](https://semver.org). A version with an odd minor number (0.1.x, 0.3.x) is published as a
 pre-release, one with an even minor number as a release.
 
+## Unreleased
+
+- The AI inventory is grouped by provider.
+- A package with several advisories shows the one version that fixes them all, not every fixed version joined with "or".
+
 ## 0.1.0 (2026-12-12)
 
 The first version, in beta. Released here on GitHub as a pre-release; it is not on the Visual Studio Marketplace or Open VSX yet.

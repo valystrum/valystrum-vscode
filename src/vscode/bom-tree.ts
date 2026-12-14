@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { AI_INVENTORY_NOTE, describeAiItem } from "../core/ai-inventory.ts";
+import { AI_INVENTORY_NOTE, describeAiItem, groupAiByProvider } from "../core/ai-inventory.ts";
 import { bomOf, describeBomPackage, PACKAGES_NOTE, type BomPackage } from "../core/bom.ts";
 import { plainLabel } from "../core/model.ts";
 import type { Controller, FolderState } from "./controller.ts";
@@ -95,10 +95,10 @@ export class BomTree implements vscode.TreeDataProvider<Node>, vscode.Disposable
     return out;
   }
 
-  /** The AI inventory group: the rows as the platform ordered them (kind, then name), "and more" past its 200, or why there are none. */
+  /** The AI inventory group: the rows under their provider, each in the platform's order (kind, then name), "and more" past its 200, or why there are none. */
   private inventoryOf(f: FolderState): Node {
     const inv = f.inventory;
-    const rows: Node[] = inv.items.map((i) => ({ t: "ai", ...describeAiItem(i) }) as Node);
+    const rows: Node[] = groupAiByProvider(inv.items).map((g) => ({ t: "group", label: g.label, icon: "organization", count: g.items.length, open: false, children: g.items.map((i) => ({ t: "ai", ...describeAiItem(i) }) as Node) }) as Node);
     const children: Node[] = [
       ...(inv.problem && !inv.loaded ? [{ t: "info", label: "Could not be read", description: inv.problem, icon: "warning", tooltip: inv.problem } as Node] : []),
       ...(inv.loaded && rows.length === 0 ? [{ t: "info", label: "None in the AI inventory of this repository", icon: "pass", tooltip: AI_INVENTORY_NOTE } as Node] : []),

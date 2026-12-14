@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import type { ApiResult } from "../../src/core/api.ts";
-import { AI_INVENTORY_NOTE, AiInventory, describeAiItem } from "../../src/core/ai-inventory.ts";
+import { AI_INVENTORY_NOTE, AiInventory, describeAiItem, groupAiByProvider } from "../../src/core/ai-inventory.ts";
 import type { IdeAiInventory, IdeAiItem } from "../../src/core/contract.ts";
 
 const item = (over: Partial<IdeAiItem> = {}): IdeAiItem => ({ kind: "model", name: "gpt-4o", provider: "OpenAI", review: "unreviewed", format: null, ...over });
@@ -24,6 +24,13 @@ describe("one row of the AI inventory", () => {
     assert.ok(v.detail.includes("<b>p</b>"), "markup stays as typed text (a tree label is never rendered as markup)");
   });
   it("is read only and says so", () => assert.match(AI_INVENTORY_NOTE, /Read only/));
+});
+
+describe("the rows by provider", () => {
+  it("groups them by name, keeps the order inside a group and puts no provider last", () => {
+    const g = groupAiByProvider([item({ name: "d", provider: null }), item({ name: "b" }), item({ name: "c", provider: "Anthropic" }), item({ name: "a" })]);
+    assert.deepEqual(g.map((x) => [x.label, x.items.map((i) => i.name)]), [["Anthropic", ["c"]], ["OpenAI", ["b", "a"]], ["No provider named", ["d"]]]);
+  });
 });
 
 describe("a folder's inventory", () => {

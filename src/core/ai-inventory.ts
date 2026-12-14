@@ -27,6 +27,18 @@ export function describeAiItem(i: IdeAiItem): AiItemView {
   return { name: plainLabel(i.name, 80), detail: parts.filter((p): p is string => !!p).join(", "), review: i.review };
 }
 
+/** The rows under who provides them, by name, the rows with no provider last; inside a group the server's order stays. */
+export function groupAiByProvider(items: IdeAiItem[]): Array<{ label: string; items: IdeAiItem[] }> {
+  const by = new Map<string, IdeAiItem[]>();
+  for (const i of items) {
+    const label = i.provider ? plainLabel(i.provider, 60) : "";
+    by.set(label, [...(by.get(label) ?? []), i]);
+  }
+  return [...by]
+    .sort(([a], [b]) => (a && b ? a.localeCompare(b) : a ? -1 : 1))
+    .map(([label, rows]) => ({ label: label || "No provider named", items: rows }));
+}
+
 export interface AiInventoryDeps {
   read(ref: RepoRef, signal?: AbortSignal): Promise<ApiResult<IdeAiInventory>>;
   onChange(): void;
