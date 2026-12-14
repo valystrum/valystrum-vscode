@@ -113,6 +113,11 @@
         "icon": "$(lightbulb)"
       },
       {
+        "command": "valystrum.openPackage",
+        "title": "Show this package in its manifest",
+        "category": "Valystrum"
+      },
+      {
         "command": "valystrum.askToClose",
         "title": "Ask to close this finding",
         "category": "Valystrum",
@@ -177,6 +182,10 @@
         },
         {
           "command": "valystrum.openFinding",
+          "when": "false"
+        },
+        {
+          "command": "valystrum.openPackage",
           "when": "false"
         }
       ],

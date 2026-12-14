@@ -13,6 +13,8 @@ export interface PackageRef {
   line: number;
   start: number;
   end: number;
+  /** package.json only: the ^ or ~ range written there. `version` is then what the lock file beside it installed. */
+  declared?: string;
 }
 
 type Parser = (lines: string[]) => PackageRef[];
@@ -40,19 +42,55 @@ function jsonBlocks(lines: string[], ecosystem: string, key: RegExp, nameOf: (k:
   return out;
 }
 
-const packageJson: Parser = (lines) => {
-  const out: PackageRef[] = [];
-  let inDeps = false;
+/** The `"name": "value"` lines of package.json's dependency sections. */
+function dependencyLines(lines: string[]): Array<{ line: number; section: string; name: string; value: string }> {
+  const out = [];
+  let section = "";
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i]!;
-    if (/"(dependencies|devDependencies|optionalDependencies|peerDependencies)"\s*:\s*\{/.test(t)) { inDeps = !/\}\s*,?\s*$/.test(t); continue; }
-    if (!inDeps) continue;
-    if (/^\s*\}/.test(t)) { inDeps = false; continue; }
+    const open = /"(dependencies|devDependencies|optionalDependencies|peerDependencies)"\s*:\s*\{/.exec(t);
+    if (open) { section = /\}\s*,?\s*$/.test(t) ? "" : open[1]!; continue; }
+    if (!section) continue;
+    if (/^\s*\}/.test(t)) { section = ""; continue; }
     const m = /^\s*"([^"]+)"\s*:\s*"([^"]+)"/.exec(t);
-    if (m && /^\d/.test(m[2]!) && EXACT.test(m[2]!)) out.push(at(i, t, `"${m[1]}"`, "npm", m[1]!, m[2]!));
+    if (m) out.push({ line: i, section, name: m[1]!, value: m[2]! });
   }
   return out;
-};
+}
+
+const packageJson: Parser = (lines) =>
+  dependencyLines(lines).filter((d) => /^\d/.test(d.value) && EXACT.test(d.value)).map((d) => at(d.line, lines[d.line]!, `"${d.name}"`, "npm", d.name, d.value));
+
+/** Whether a plain x.y.z is inside `^x.y.z` or `~x.y.z`, as npm reads them. */
+function inRange(range: string, version: string): boolean {
+  const base = range.slice(1).split(".").map(Number);
+  const v = version.split(".").map(Number);
+  // The parts that may not change: for ^ everything up to the first that is not 0, for ~ major and minor.
+  const fixed = range.startsWith("~") ? 2 : base[0] ? 1 : base[1] ? 2 : 3;
+  const i = base.findIndex((n, k) => v[k] !== n);
+  return i < 0 || (i >= fixed && v[i]! > base[i]!);
+}
+
+type Lock = { packages?: Record<string, { version?: unknown }>; dependencies?: Record<string, { version?: unknown }> };
+
+/**
+ * The direct dependencies package.json declares as `^x.y.z` or `~x.y.z`, each with the version the package-lock.json beside
+ * it installed. Left out: a peer range (a statement of compatibility, not an install), and a lock that no longer agrees
+ * with the range.
+ */
+export function lockedRanges(text: string, lockText: string): PackageRef[] {
+  let lock: Lock;
+  try { lock = JSON.parse(lockText) as Lock; } catch { return []; }
+  const lines = text.split(/\r?\n/);
+  const out: PackageRef[] = [];
+  for (const d of dependencyLines(lines)) {
+    if (d.section === "peerDependencies" || !/^[\^~]\d+\.\d+\.\d+$/.test(d.value)) continue;
+    const version = (lock?.packages ? lock.packages[`node_modules/${d.name}`] : lock?.dependencies?.[d.name])?.version;
+    if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version) || !inRange(d.value, version)) continue;
+    out.push({ ...at(d.line, lines[d.line]!, `"${d.value}"`, "npm", d.name, version), declared: d.value });
+  }
+  return out;
+}
 
 const LOCK_SECTIONS = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "requires", "engines", "packages", "funding", "bin"]);
 
@@ -153,8 +191,11 @@ const pomXml: Parser = (lines) => {
   const out: PackageRef[] = [];
   for (let i = 0; i < lines.length; i++) {
     if (!/<dependency>/.test(lines[i]!)) continue;
-    let g = "", a = "", v = "", aLine = i;
-    for (let j = i; j < Math.min(lines.length, i + 14) && !/<\/dependency>/.test(lines[j]!); j++) {
+    let g = "", a = "", v = "", aLine = i, excluded = false;
+    for (let j = i; j < Math.min(lines.length, i + 80) && !/<\/dependency>/.test(lines[j]!); j++) {
+      // What a dependency excludes names other artifacts, never this one.
+      if (/<exclusions>/.test(lines[j]!)) excluded = true;
+      if (excluded) { excluded = !/<\/exclusions>/.test(lines[j]!); continue; }
       g = /<groupId>([^<$]+)<\/groupId>/.exec(lines[j]!)?.[1] ?? g;
       const am = /<artifactId>([^<$]+)<\/artifactId>/.exec(lines[j]!);
       if (am) { a = am[1]!; aLine = j; }

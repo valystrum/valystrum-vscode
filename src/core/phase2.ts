@@ -28,3 +28,10 @@ export function supports(api: { contract(): number | null; unavailable?: Readonl
   if (feature === "advice" && !api.features) return false;
   return v !== null && v >= FEATURE_MIN_CONTRACT[feature] && !api.unavailable?.has(feature);
 }
+
+/** How long a session answer without advice stands before the poll asks again. */
+export const SESSION_REREAD_MS = 5 * 60_000;
+
+/** The list was never read, or is from before the platform offered advice: worth asking again, but not on every focus. */
+export const sessionStale = (features: readonly IdeFeature[] | null, readAt: number, now = Date.now()): boolean =>
+  !features?.includes("advice") && now - readAt >= SESSION_REREAD_MS;

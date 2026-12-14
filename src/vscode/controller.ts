@@ -11,9 +11,9 @@ import { versionFix } from "../core/fix-version.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, plainLabel, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
-import { isManifest, readPackages } from "../core/packages.ts";
+import { isManifest, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
 import { skipReason } from "../core/paths.ts";
-import { supports, type Phase2Feature } from "../core/phase2.ts";
+import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
 import { credentialsSentence } from "../core/repo.ts";
 import { RepoController } from "../core/repo-controller.ts";
 import { ScanController, type ScanState } from "../core/scan.ts";
@@ -115,6 +115,7 @@ export class Controller implements vscode.Disposable {
   private adviceBook: AdviceBook | null = null;
   /** The last finding asked about: a slower, older answer does not replace it. */
   private adviceTurn = 0;
+  private sessionReadAt = 0;
   private lastContext = new Map<string, boolean>();
 
   constructor(context: vscode.ExtensionContext, http: Http = fetchHttp) {
@@ -269,8 +270,10 @@ export class Controller implements vscode.Disposable {
   private async loadSession(): Promise<void> {
     const api = this.api;
     if (!api || !this.signedIn) return;
+    this.sessionReadAt = Date.now();
     const r = await api.session();
-    this.organisation = r.ok && "data" in r ? { ...r.data.organisation, name: plainLabel(r.data.organisation.name) } : null;
+    // A read that fails keeps what was known: signing out is what forgets it.
+    if (r.ok && "data" in r) this.organisation = { ...r.data.organisation, name: plainLabel(r.data.organisation.name) };
     this.updatePhase2();
     // The session's list of features says what to show: drop what it no longer lists (the loads that follow read only what it does).
     for (const f of this.folders.values()) {
@@ -305,6 +308,7 @@ export class Controller implements vscode.Disposable {
     if (!this.signedIn || !vscode.workspace.isTrusted) return;
     // A person's own refresh asks again what this Valystrum offers: it may have been updated since a route answered "no such route".
     if (force) { this.api?.unavailable.clear(); this.adviceBook?.forget(); await this.loadSession(); }
+    else if (this.api && sessionStale(this.api.features, this.sessionReadAt)) await this.loadSession();
     for (const f of this.folders.values()) {
       if (!force && Date.now() - f.lastRead < POLL_MS) continue;
       f.lastRead = Date.now();
@@ -541,7 +545,7 @@ export class Controller implements vscode.Disposable {
       if (r.failure?.kind === "signed_out") void this.onSecretsChanged();
       if (r.failure) note = `Valystrum's advice for this rule could not be read. ${r.failure.message}`;
       else if (!advice) note = "Valystrum has no further advice for this rule.";
-    }
+    } else note = "No fix advice from this Valystrum, so only what the finding itself says is shown. The extension asks again in a few minutes, or use Refresh findings.";
     if (turn !== this.adviceTurn || !this.signedIn) return;
     const link = safeLink(finding.register?.url, this.settings.baseUrl)?.toString() ?? null;
     this.advicePanel = showPage(this.advicePanel, { viewType: "valystrum.advice", title: "Valystrum: how to fix" }, adviceHtml(finding, advice, { note, link }));
@@ -551,9 +555,9 @@ export class Controller implements vscode.Disposable {
    * The quick fixes of a marked line. On a finding: how to fix it, and, for one in the register and where the server offers
    * it, explain it and ask to close it. On a vulnerable package of a manifest: change to the fixed version, when one is safe.
    */
-  private codeActions(doc: vscode.TextDocument, ctx: vscode.CodeActionContext): vscode.CodeAction[] {
+  private async codeActions(doc: vscode.TextDocument, ctx: vscode.CodeActionContext): Promise<vscode.CodeAction[]> {
     if (!this.signedIn || !this.api) return [];
-    const out: vscode.CodeAction[] = this.versionActions(doc, ctx);
+    const out: vscode.CodeAction[] = await this.versionActions(doc, ctx);
     const hit = this.folderOf(doc.uri);
     if (!hit) return out;
     const seen = new Set<string>();
@@ -572,18 +576,19 @@ export class Controller implements vscode.Disposable {
   }
 
   /** An edit of the manifest's text to the version that fixes its advisories (core/fix-version.ts). Nothing is installed. */
-  private versionActions(doc: vscode.TextDocument, ctx: vscode.CodeActionContext): vscode.CodeAction[] {
+  private async versionActions(doc: vscode.TextDocument, ctx: vscode.CodeActionContext): Promise<vscode.CodeAction[]> {
     const marked = ctx.diagnostics.filter((d) => d.source === "Valystrum packages" && d.code);
     if (!marked.length || !this.packages) return [];
     const text = doc.getText();
-    const refs = readPackages(doc.uri.path, text);
+    const refs = await this.refsOf(doc.uri, text);
     const out: vscode.CodeAction[] = [];
     for (const d of marked) {
       // The package still where it was underlined: once it moved, no fix is offered until the file is checked again.
       const ref = refs.find((r) => r.line === d.range.start.line && r.start === d.range.start.character && r.end === d.range.end.character);
-      const fix = ref && versionFix(doc.uri.path, text, ref, this.packages.advisoriesOf(ref).map((a) => a.fixedVersion));
+      const fix = ref && versionFix(doc.uri.path, text, ref, (this.packages?.advisoriesOf(ref) ?? []).map((a) => a.fixedVersion));
       if (!ref || !fix) continue;
-      const a = new vscode.CodeAction(`Valystrum: change ${plainLabel(ref.name)} to ${fix.text}${fix.newMajor ? " (a new major version)" : ""}`, vscode.CodeActionKind.QuickFix);
+      const after = `${fix.newMajor ? " (a new major version)" : ""}${ref.declared ? ", then run npm install" : ""}`;
+      const a = new vscode.CodeAction(`Valystrum: change ${plainLabel(ref.name)} to ${fix.shown}${after}`, vscode.CodeActionKind.QuickFix);
       a.diagnostics = [d];
       a.edit = new vscode.WorkspaceEdit();
       a.edit.replace(doc.uri, new vscode.Range(fix.line, fix.start, fix.line, fix.end), fix.text);
@@ -688,7 +693,9 @@ export class Controller implements vscode.Disposable {
     clearTimeout(this.packageRetry.get(key));
     const ac = new AbortController();
     this.packageChecks.set(key, ac);
-    const refs = readPackages(doc.uri.path, doc.getText());
+    const refs = await this.refsOf(doc.uri, doc.getText());
+    // Reading the lock file takes a moment: a newer check or a new server address may have come in between.
+    if (ac.signal.aborted || !this.packages) return;
     if (refs.length === 0) { this.packageDiagnostics.delete(doc.uri); return; }
     const result = await this.packages.check(refs, ac.signal);
     if (ac.signal.aborted) return;
@@ -699,7 +706,8 @@ export class Controller implements vscode.Disposable {
       const range = new vscode.Range(r.line, r.start, r.line, r.end);
       const bad = result.findings.find((x) => x.ref === r);
       if (bad) {
-        const d = new vscode.Diagnostic(range, packageMessage(r.name, r.version, bad.advisories), diagnosticSeverity(worstSeverity(bad.advisories)));
+        const message = packageMessage(r.name, r.version, bad.advisories);
+        const d = new vscode.Diagnostic(range, r.declared ? `${message}. ${r.version} is what package-lock.json installs for ${r.declared}; after a change here, run npm install.` : message, diagnosticSeverity(worstSeverity(bad.advisories)));
         d.source = "Valystrum packages";
         d.code = bad.advisories[0]!.id;
         diags.push(d);
@@ -719,6 +727,40 @@ export class Controller implements vscode.Disposable {
       this.packageRetry.set(key, t);
     }
     this.changed();
+  }
+
+  /** The packages of a manifest's text; for package.json also its ranges, with what the lock file beside it installed. */
+  private async refsOf(uri: vscode.Uri, text: string): Promise<PackageRef[]> {
+    const refs = readPackages(uri.path, text);
+    if (!uri.path.endsWith("/package.json")) return refs;
+    const lock = await this.textOf(vscode.Uri.joinPath(uri, "..", "package-lock.json"));
+    return lock === null ? refs : [...refs, ...lockedRanges(text, lock)];
+  }
+
+  /** A file's text, as the editor has it when it is open; null when it cannot be read. */
+  private async textOf(uri: vscode.Uri): Promise<string | null> {
+    const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+    if (open) return open.getText();
+    try { return new TextDecoder().decode(await vscode.workspace.fs.readFile(uri)); } catch { return null; }
+  }
+
+  /** A vulnerable package of the side panel: the manifest (before a lock file) that names this version, at its line. */
+  async openPackage(f: FolderState, p: { ecosystem: string; name: string; version: string }): Promise<void> {
+    const skip = [...new Set(["node_modules", ...this.settings.excludedFolders])].join(",");
+    const found = await vscode.workspace.findFiles(
+      new vscode.RelativePattern(f.git?.root ?? f.folder.uri, "**/{package.json,package-lock.json,npm-shrinkwrap.json,yarn.lock,pnpm-lock.yaml,requirements*.txt,poetry.lock,uv.lock,Cargo.lock,go.mod,Gemfile.lock,composer.lock,pom.xml,*.csproj}"),
+      skip.includes(",") ? `**/{${skip}}/**` : `**/${skip}/**`,
+      500,
+    );
+    const isLock = (u: vscode.Uri) => (/(lock\.(json|yaml)|\.lock|shrinkwrap\.json)$/i.test(u.path) ? 1 : 0);
+    const depth = (u: vscode.Uri) => u.path.split("/").length;
+    const wanted = (r: PackageRef) => r.ecosystem.toLowerCase() === p.ecosystem.toLowerCase() && packageKey({ ...r, ecosystem: "" }) === packageKey({ ...p, ecosystem: "" });
+    for (const uri of found.sort((a, b) => isLock(a) - isLock(b) || depth(a) - depth(b) || a.path.localeCompare(b.path))) {
+      const text = await this.textOf(uri);
+      const ref = text === null ? undefined : (await this.refsOf(uri, text)).find(wanted);
+      if (ref) { await vscode.commands.executeCommand("vscode.open", uri, { selection: new vscode.Range(ref.line, ref.start, ref.line, ref.end) }); return; }
+    }
+    void vscode.window.showInformationMessage(`Valystrum: ${plainLabel(`${p.name} ${p.version}`)} was not found in a manifest or lock file of this folder.`);
   }
 
   // ── Phase 2 seams ──────────────────────────────────────────────────────────
@@ -793,6 +835,8 @@ export class Controller implements vscode.Disposable {
       setPrompts: (p: Prompts) => { this.prompts = p; },
       explanation: () => this.explainPanel?.lastHtml ?? null,
       recommendation: () => this.advicePanel?.lastHtml ?? null,
+      /** Makes the last session read old, so a test sees the poll ask again. */
+      ageSession: () => { this.sessionReadAt = 0; },
       organisation: () => this.organisation,
       flush: async () => { clearTimeout(this.renderTimer); this.render(); },
       session: () => this.store.read(),

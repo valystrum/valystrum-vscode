@@ -4,10 +4,11 @@
  * and one safe target (core/bom.ts: safeTarget) above the version there now, with a fix for every advisory. Text only:
  * nothing is installed.
  */
-import { compareVersions, majorOf, PLAIN_VERSION, safeTarget } from "./bom.ts";
+import { bareVersion, compareVersions, majorOf, PLAIN_VERSION, safeTarget } from "./bom.ts";
 import type { PackageRef } from "./packages.ts";
 
-export interface VersionFix { line: number; start: number; end: number; text: string; newMajor: boolean }
+/** `text` replaces the version at `start`..`end`; `shown` is it as the manifest will read, with a range's ^ or ~. */
+export interface VersionFix { line: number; start: number; end: number; text: string; shown: string; newMajor: boolean }
 
 /** Where the version is: the text before it (group 1) and the version itself (group 2). */
 type Spot = { line: number; match: RegExpExecArray };
@@ -24,14 +25,14 @@ function pomSpot(lines: string[], at: number): Spot | null {
   while (from > 0 && !lines[from]!.includes("<dependency>")) from--;
   while (to < lines.length - 1 && !lines[to]!.includes("</dependency>")) to++;
   const block = lines.slice(from, to + 1).join("\n");
-  if (block.split("<version>").length !== 2 || block.split("<artifactId>").length !== 2) return null;
+  if (block.split("<version>").length !== 2) return null;
   const line = lines.findIndex((l, i) => i >= from && i <= to && l.includes("<version>"));
   return spot(lines, line, /^(.*?<version>)([^<]*)<\/version>/);
 }
 
 function find(name: string, text: string, lines: string[], ref: PackageRef, target: string): Spot | null {
   // A version of fewer than three parts is a range to npm ("4" is any 4.x.x).
-  if (name === "package.json") return THREE_PARTS.test(ref.version) && THREE_PARTS.test(target) ? spot(lines, ref.line, /^(\s*"[^"]+"\s*:\s*")([^"]+)"/) : null;
+  if (name === "package.json") return THREE_PARTS.test(ref.version) && THREE_PARTS.test(target) ? spot(lines, ref.line, /^(\s*"[^"]+"\s*:\s*"[\^~]?)([^"^~]+)"/) : null;
   if (/^requirements.*\.txt$/.test(name)) {
     // A compiled or hash-pinned file is a lock file: another version there needs other hashes and other pins.
     const line = lines[ref.line] ?? "";
@@ -48,10 +49,13 @@ function find(name: string, text: string, lines: string[], ref: PackageRef, targ
 export function versionFix(path: string, text: string, ref: PackageRef, fixed: readonly string[]): VersionFix | null {
   const target = fixed.length ? safeTarget(fixed) : null;
   if (!target || !PLAIN_VERSION.test(ref.version)) return null;
-  const to = target.replace(/^v/, "");
-  if (compareVersions(to, ref.version.replace(/^v/, "")) <= 0) return null;
+  const to = bareVersion(target);
+  if (compareVersions(to, ref.version) <= 0) return null;
+  // A range keeps its operator: only the version after it changes.
+  const operator = ref.declared?.charAt(0) ?? "";
+  const written = ref.declared?.slice(1) ?? ref.version;
   const hit = find(path.slice(path.lastIndexOf("/") + 1).toLowerCase(), text, text.split(/\r?\n/), ref, to);
-  if (!hit || hit.match[2] !== ref.version) return null;
+  if (!hit || hit.match[2] !== written) return null;
   const start = hit.match[1]!.length;
-  return { line: hit.line, start, end: start + ref.version.length, text: to, newMajor: majorOf(to) !== majorOf(ref.version) };
+  return { line: hit.line, start, end: start + written.length, text: to, shown: operator + to, newMajor: majorOf(to) !== majorOf(ref.version) };
 }

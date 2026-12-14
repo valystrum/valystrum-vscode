@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { AdviceBook, adviceHtml } from "../../src/core/advice.ts";
 import { IdeApi } from "../../src/core/api.ts";
 import type { Finding } from "../../src/core/model.ts";
-import { supports } from "../../src/core/phase2.ts";
+import { SESSION_REREAD_MS, sessionStale, supports } from "../../src/core/phase2.ts";
 import { SessionManager } from "../../src/core/session.ts";
 import { mockHttp, ok, reply } from "./helpers.ts";
 
@@ -13,7 +13,7 @@ const api = (http: ReturnType<typeof mockHttp>) => new IdeApi({
   session: new SessionManager({ http, store: { read: async () => ({ baseUrl: "https://v.test", clientId: "c", signedInAt: 0, tokens: { accessToken: "vsi_a", refreshToken: "vsir_r", accessExpiresAt: Date.now() + 3_600_000 } }), write: async () => {}, clear: async () => {} }, lock: { run: (fn) => fn() } }),
 });
 const finding: Finding = {
-  key: "k", kind: "sast", ruleId: "js.x", title: "T <i>", message: "M", severity: "high", file: "src/a.ts", line: 3, endLine: null, column: null, endColumn: null,
+  key: "k", kind: "sast", ruleId: "SAST-x", title: "T <i>", message: "M", severity: "high", file: "src/a.ts", line: 3, endLine: null, column: null, endColumn: null,
   cwe: "CWE-89", fix: "F", suppressed: false, register: null, moved: false, provenance: { kind: "preview", at: 0, cached: false, ciCommit: null },
 };
 
@@ -54,7 +54,20 @@ describe("advice for a rule", () => {
   });
 });
 
+describe("reading the session again", () => {
+  it("is due while the list is missing or lacks advice, at most once an interval", () => {
+    assert.equal(sessionStale(null, 0, SESSION_REREAD_MS), true);
+    assert.equal(sessionStale(["explain"], 0, SESSION_REREAD_MS), true);
+    assert.equal(sessionStale(["explain"], 1, SESSION_REREAD_MS), false);
+    assert.equal(sessionStale(["advice"], 0, SESSION_REREAD_MS), false);
+  });
+});
+
 describe("the how-to-fix page", () => {
+  it("does not present the scanner's generic hint as the fix", () => {
+    const html = adviceHtml({ ...finding, fix: "Review the flagged expression against the rule guidance." }, null, { note: "no advice", link: null });
+    assert.ok(!html.includes("How to fix it") && !html.includes("rule guidance") && html.includes("no advice"));
+  });
   it("shows every text escaped, with no script and no link but the one given", () => {
     const html = adviceHtml(finding, advice, { note: null, link: "https://v.test/next/findings/f1" });
     for (const want of ["What was found", "Why it matters", "How to fix it", "Bad example", "Good example", "CWE-89", "T &lt;i&gt;", "W &lt;img src=x&gt;", "[run](command:x) &lt;/pre&gt;&lt;script&gt;", "default-src 'none'"]) assert.ok(html.includes(want), want);

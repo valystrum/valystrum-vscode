@@ -48,11 +48,11 @@ export const sampleFindings = (repo = "acme/web") => ({
   asset: { id: "a1", name: "web-prod", internetFacing: true, businessImpact: "high", attackPaths: 2, topAttackPath: { id: "p1", name: "internet to database" } },
   controls: [{ code: "A.8.28", title: "Secure coding", framework: "ISO 27001" }],
   findings: [
-    { kind: "sast", ruleId: "js.sql-injection", title: "SQL injection", message: "User input reaches a query", severity: "high", file: "src/a.ts", line: 3, endLine: 3, column: 1, endColumn: 12, cwe: "CWE-89", fix: "Use a parameterised query", suppressed: false,
+    { kind: "sast", ruleId: "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection", title: "SQL injection", message: "User input reaches a query", severity: "high", file: "src/a.ts", line: 3, endLine: 3, column: 1, endColumn: 12, cwe: "CWE-89", fix: "Use a parameterised query", suppressed: false,
       finding: { id: "f1", number: 41, status: "open", reason: "", reviewAt: null, deadline: "2026-12-17T00:00:00.000Z", overdue: false, url: "__BASE__/next/findings/f1" } },
-    { kind: "sast", ruleId: "js.weak-hash", title: "Weak hash", message: "MD5 is not collision resistant", severity: "medium", file: "src/a.ts", line: 5, endLine: 5, column: null, endColumn: null, cwe: "CWE-328", fix: "Use SHA-256", suppressed: false, finding: null },
-    { kind: "sast", ruleId: "js.eval", title: "Dynamic code", message: "eval of input", severity: "low", file: "src/b.ts", line: 1, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null },
-    { kind: "sast", ruleId: "js.accepted", title: "Accepted thing", message: "m", severity: "high", file: "src/b.ts", line: 2, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false,
+    { kind: "sast", ruleId: "SAST-rules_lgpl_javascript_crypto_rule-node-md5", title: "Weak hash", message: "MD5 is not collision resistant", severity: "medium", file: "src/a.ts", line: 5, endLine: 5, column: null, endColumn: null, cwe: "CWE-328", fix: "Use SHA-256", suppressed: false, finding: null },
+    { kind: "sast", ruleId: "SAST-javascript_eval_rule-eval-with-expression", title: "Dynamic code", message: "eval of input", severity: "low", file: "src/b.ts", line: 1, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null },
+    { kind: "sast", ruleId: "SAST-accepted", title: "Accepted thing", message: "m", severity: "high", file: "src/b.ts", line: 2, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false,
       finding: { id: "f9", number: 9, status: "accepted_risk", reason: "Behind the WAF", reviewAt: "2027-03-01T00:00:00.000Z", deadline: null, overdue: false, url: "__BASE__/next/findings/f9" } },
   ],
   secrets: [],
@@ -84,7 +84,7 @@ const defaults = (): StubConfig => ({
   ],
   aiTruncated: false,
   advice: {
-    "js.sql-injection": { what: "A query is built from text <b>as sent</b>.", why: "A caller can change the query.", fix: "Pass the value as a parameter.", bad: "db.query(\"SELECT \" + name);\n", good: "db.query(\"SELECT ?\", [name]); // [run](command:workbench.action.terminal.new)" },
+    "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection": { what: "A query is built from text <b>as sent</b>.", why: "A caller can change the query.", fix: "Pass the value as a parameter.", bad: "db.query(\"SELECT \" + name);\n", good: "db.query(\"SELECT ?\", [name]); // [run](command:workbench.action.terminal.new)" },
   },
 });
 

@@ -14,7 +14,7 @@ const data = (over: Partial<IdeFindings> = {}): IdeFindings => ({
   otherBranch: false,
   asset: { id: "a", name: "web-prod", internetFacing: true, businessImpact: "high", attackPaths: 3, topAttackPath: { id: "p", name: "internet to db" } },
   controls: [{ code: "A.8.28", title: "Secure coding", framework: "ISO 27001" }],
-  findings: [{ kind: "sast", ruleId: "js.sqli", title: "SQL injection", message: "String built from `req.body.name`", severity: "HIGH", file: "src/a.ts", line: 10, endLine: 10, column: 3, endColumn: 20, cwe: "CWE-89", fix: "Use a parameterised query", suppressed: false, finding: row() }],
+  findings: [{ kind: "sast", ruleId: "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection", title: "SQL injection", message: "String built from `req.body.name`", severity: "HIGH", file: "src/a.ts", line: 10, endLine: 10, column: 3, endColumn: 20, cwe: "CWE-89", fix: "Use a parameterised query", suppressed: false, finding: row() }],
   secrets: [{ type: "aws_key", severity: "critical", file: "src/b.ts", line: 4, fixture: false, finding: null }],
   packages: [], more: { findings: 0, secrets: 0, packages: 0 },
   ...over,
@@ -65,7 +65,7 @@ describe("findings from the last CI scan", () => {
 
 describe("re-anchoring by a preview scan", () => {
   const ci = ciFindings(data());
-  const p = (over: Partial<IdePreviewFinding> = {}): IdePreviewFinding => ({ kind: "sast", ruleId: "js.sqli", title: "SQL injection", message: "", severity: "high", line: 14, endLine: 14, column: 1, endColumn: 9, cwe: "CWE-89", fix: "", suppressed: false, finding: null, ...over });
+  const p = (over: Partial<IdePreviewFinding> = {}): IdePreviewFinding => ({ kind: "sast", ruleId: "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection", title: "SQL injection", message: "", severity: "high", line: 14, endLine: 14, column: 1, endColumn: 9, cwe: "CWE-89", fix: "", suppressed: false, finding: null, ...over });
 
   it("moves a finding to where the saved file has it now and keeps the register's context", () => {
     const [m] = previewFindings({ path: "src/a.ts", findings: [p()] }, 1000, false, ci, "abc1234def5678");
@@ -163,7 +163,7 @@ describe("the offline cache", () => {
     assert.ok(!text.includes("req.body.name"), "the message quoted code");
     assert.ok(!text.includes("parameterised query"));
     assert.equal(s.savedAt, 5);
-    assert.equal(s.data.findings[0]!.ruleId, "js.sqli");
+    assert.equal(s.data.findings[0]!.ruleId, "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection");
     assert.equal(s.data.findings[0]!.file, "src/a.ts");
     assert.equal(s.data.findings[0]!.line, 10);
   });

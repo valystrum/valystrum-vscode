@@ -16,6 +16,7 @@ type TestApi = {
   setPrompts(p: { pickKind(title: string): Thenable<"false_positive" | "accepted_risk" | undefined>; askReason(validate: (v: string) => string | undefined): Thenable<string | undefined> }): void;
   explanation(): string | null;
   recommendation(): string | null;
+  ageSession(): void;
   organisation(): { id: string; slug: string; name: string } | null;
   session(): Promise<{ tokens: { accessToken: string; refreshToken: string }; baseUrl: string } | null>;
   mcpAvailable(): boolean;
@@ -127,7 +128,7 @@ test("the status bar and the panel say which organisation the editor is connecte
 test("the last CI scan's findings are diagnostics: critical and high errors, medium warnings, low information, quiet ones left out", async () => {
   await waitFor("diagnostics of src/a.ts", () => diags("src/a.ts").length === 2);
   const a = diags("src/a.ts");
-  const high = a.find((d) => d.code && (typeof d.code === "object" ? d.code.value : d.code) === "js.sql-injection")!;
+  const high = a.find((d) => d.code && (typeof d.code === "object" ? d.code.value : d.code) === "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection")!;
   assert.equal(high.severity, vscode.DiagnosticSeverity.Error);
   assert.equal(high.range.start.line, 2);
   assert.equal(high.range.start.character, 0);
@@ -150,7 +151,7 @@ test("hovering a finding shows what the platform knows, and the link back", asyn
 });
 
 test("a saved file is sent to be checked after a pause, never at once, and saving does not wait for it", async () => {
-  await control("config", { scanFindings: { "src/a.ts": [{ kind: "sast", ruleId: "js.sql-injection", title: "SQL injection", message: "", severity: "high", line: 4, endLine: 4, column: null, endColumn: null, cwe: "CWE-89", fix: "", suppressed: false, finding: null }] } });
+  await control("config", { scanFindings: { "src/a.ts": [{ kind: "sast", ruleId: "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection", title: "SQL injection", message: "", severity: "high", line: 4, endLine: 4, column: null, endColumn: null, cwe: "CWE-89", fix: "", suppressed: false, finding: null }] } });
   const doc = await vscode.workspace.openTextDocument(file("src/a.ts"));
   const editor = await vscode.window.showTextDocument(doc);
   await editor.edit((e) => e.insert(new vscode.Position(0, 0), `// ${MARKER}\n`));
@@ -315,7 +316,7 @@ test("a finding in the register offers Ask to close and Explain as quick fixes o
 });
 
 test("Ask to close: the kind and a reason are sent as one request, and the editor shows it waiting; it never decides", async () => {
-  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")!;
+  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection")!;
   assert.ok(f.register, "the finding is in the register");
   api.setPrompts({ pickKind: async () => "accepted_risk", askReason: async (validate) => { assert.ok(validate(""), "an empty reason is refused"); assert.equal(validate("Behind the WAF"), undefined); return "  Behind the WAF; the endpoint is internal.  "; } });
   await vscode.commands.executeCommand("valystrum.askToClose", { finding: f });
@@ -341,7 +342,7 @@ test("an assessor's answer shows in the view after a refresh, and the editor has
 });
 
 test("Explain shows the answer as plain text in a read-only panel, with the notice, and sends only the finding's identity", async () => {
-  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")!;
+  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection")!;
   await control("config", { explain: { status: 200, body: { ok: true, data: { explanation: "<script>alert(1)</script> **not bold** [link](https://evil.test)", provider: "Mistral (EU)", generatedAt: "2026-12-11T10:00:00.000Z" } } } });
   await vscode.commands.executeCommand("valystrum.explain", { finding: f });
   const post = await waitFor("the explain request", async () => (await calls("/api/ide/explain"))[0]);
@@ -354,7 +355,7 @@ test("Explain shows the answer as plain text in a read-only panel, with the noti
 });
 
 test("Explain without an AI provider says so and shows nothing new", async () => {
-  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")!;
+  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection")!;
   const before = api.explanation();
   await control("config", { explain: { status: 409, body: { ok: false, error: { code: "ai_not_configured", message: "Your organisation has no AI provider set up." } } } });
   await vscode.commands.executeCommand("valystrum.explain", { finding: f });
@@ -384,7 +385,7 @@ test("How to fix: on the lightbulb and from a finding in the panel, with the rul
   const actions = (await vscode.commands.executeCommand("vscode.executeCodeActionProvider", file("src/a.ts"), d.range)) as vscode.CodeAction[];
   assert.ok(actions.some((a) => a.title === "Valystrum: how to fix this"), JSON.stringify(actions.map((a) => a.title)));
 
-  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")!;
+  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection")!;
   // As the side panel gives it: its node, so the finding's line is opened too.
   await vscode.commands.executeCommand("valystrum.howToFix", { t: "finding", finding: f });
   assert.equal(vscode.window.activeTextEditor!.document.uri.fsPath.toLowerCase(), file("src/a.ts").fsPath.toLowerCase());
@@ -393,7 +394,7 @@ test("How to fix: on the lightbulb and from a finding in the panel, with the rul
   for (const want of ["What was found", "Why it matters", "How to fix it", "Bad example", "Good example", "CWE-89", "A caller can change the query.", "&lt;b&gt;as sent&lt;/b&gt;", `href="${STUB}/next/findings/f1"`]) assert.ok(html.includes(want), want);
   assert.ok(!/<script|<b>|href="command:/i.test(html), "nothing of the server's text is markup");
   const read = await calls("/api/ide/advice");
-  assert.deepEqual(read.map((l) => [l.method, l.query, l.body]), [["GET", { rule: "js.sql-injection" }, undefined]]);
+  assert.deepEqual(read.map((l) => [l.method, l.query, l.body]), [["GET", { rule: "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection" }, undefined]]);
   await vscode.commands.executeCommand("valystrum.howToFix", { finding: f });
   assert.equal((await calls("/api/ide/advice")).length, 1, "kept in memory by rule");
 });
@@ -410,6 +411,35 @@ test("a vulnerable package of a manifest offers the change to the fixed version,
   await vscode.commands.executeCommand("workbench.action.files.revert");
 });
 
+test("a locked range in package.json is underlined and offers the change that keeps its operator; its side bar row opens it", async () => {
+  const manifest = file("pkg/package.json");
+  await fsp.mkdir(join(FIXTURE, "pkg"), { recursive: true });
+  await fsp.writeFile(manifest.fsPath, '{\n  "dependencies": {\n    "lodash": "^4.17.0"\n  }\n}\n');
+  await fsp.writeFile(join(FIXTURE, "pkg", "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/lodash": { version: "4.17.20" } } }, null, 2));
+  try {
+    const doc = await vscode.workspace.openTextDocument(manifest);
+    await vscode.window.showTextDocument(doc);
+    const d = await waitFor("a diagnostic on the range", () => diags("pkg/package.json", "Valystrum packages").find((x) => x.message.includes("lodash")));
+    assert.equal(doc.getText(d.range), '"^4.17.0"');
+    assert.match(d.message, /run npm install/);
+    const actions = (await vscode.commands.executeCommand("vscode.executeCodeActionProvider", doc.uri, d.range)) as vscode.CodeAction[];
+    const fix = actions.find((a) => a.title === "Valystrum: change lodash to ^4.17.21, then run npm install");
+    assert.ok(fix?.edit, JSON.stringify(actions.map((a) => a.title)));
+    assert.equal(await vscode.workspace.applyEdit(fix.edit), true);
+    assert.equal(doc.lineAt(2).text, '    "lodash": "^4.17.21"');
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    await vscode.commands.executeCommand("valystrum.openPackage", api.folders()[0], { ecosystem: "npm", name: "lodash", version: "4.17.20" });
+    const at = vscode.window.activeTextEditor!;
+    // The root package.json names this version too, and is the shallower manifest.
+    assert.equal(at.document.uri.fsPath.toLowerCase(), file("package.json").fsPath.toLowerCase());
+    assert.equal(at.selection.start.line, 2);
+  } finally {
+    await fsp.rm(join(FIXTURE, "pkg"), { recursive: true, force: true });
+  }
+});
+
 test("a session that lists only some features hides the others, without asking for them", async () => {
   await control("config", { features: ["bom"] });
   try {
@@ -421,8 +451,17 @@ test("a session that lists only some features hides the others, without asking f
     const after = (await log()).slice(before);
     assert.ok(!after.some((l) => l.path === "/api/ide/exception-requests" || l.path === "/api/ide/explain"), "no call for a feature the session did not list");
     // Without the advice feature the view shows what the finding already has, and asks nothing.
-    await vscode.commands.executeCommand("valystrum.howToFix", { finding: api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")! });
+    await vscode.commands.executeCommand("valystrum.howToFix", { finding: api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection")! });
     assert.ok(api.recommendation()!.includes("Use a parameterised query") && !api.recommendation()!.includes("Why it matters"));
+    assert.match(api.recommendation()!, /No fix advice from this Valystrum/);
+    // The poll asks for the list again once the last read is old, and not before.
+    await control("config", { features: ["bom", "advice"] });
+    const sessions = (await calls("/api/ide/session")).length;
+    await api.controller.refreshAll(false);
+    assert.equal((await calls("/api/ide/session")).length, sessions, "not on every poll");
+    api.ageSession();
+    await api.controller.refreshAll(false);
+    assert.equal(api.controller.offers("advice"), true);
     assert.ok(!(await log()).slice(before).some((l) => l.path === "/api/ide/advice"), "advice is not asked for");
   } finally {
     await control("config", { features: ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory", "advice"] });
@@ -447,7 +486,7 @@ test("an older Valystrum (no such route) switches the new features off, keeps th
   try {
     await vscode.commands.executeCommand("valystrum.refresh");
     await waitFor("requests off", () => !api.controller.offers("exceptionRequests"));
-    const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "js.sql-injection")!;
+    const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection")!;
     await vscode.commands.executeCommand("valystrum.explain", { finding: f });
     await waitFor("explain off", () => !api.controller.offers("explain"));
     assert.equal(api.controller.offers("bom"), true, "the bill of materials reads what the findings already carry");

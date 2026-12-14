@@ -96,7 +96,7 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
     if (n.t === "group") return n.items.map((finding) => ({ t: "finding", f: n.f, finding }) as Node);
     if (n.t === "quiet") return n.items.map((finding) => ({ t: "finding", f: n.f, finding }) as Node);
     if (n.t === "requests") return n.items.map((r) => ({ t: "request", f: n.f, r }) as Node);
-    if (n.t === "packages") return n.items.map((p) => ({ t: "info", label: `${p.name} ${p.version}`, description: p.advisories.map((a) => a.cve).join(", "), icon: "package" }) as Node);
+    if (n.t === "packages") return n.items.map((p) => ({ t: "info", label: `${p.name} ${p.version}`, description: p.advisories.map((a) => a.cve).join(", "), icon: "package", command: { command: "valystrum.openPackage", title: "Open", arguments: [n.f, p] } }) as Node);
     return [];
   }
 

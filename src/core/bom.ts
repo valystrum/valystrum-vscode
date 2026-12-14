@@ -65,12 +65,14 @@ export function bomOf(d: IdeFindings): Bom {
 
 /** A plain version: numbers and dots, so never a range, a pre-release or a word. */
 export const PLAIN_VERSION = /^v?\d+(\.\d+)*$/;
-export const majorOf = (v: string) => v.replace(/^v/, "").split(".")[0]!;
-export const compareVersions = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true });
+export const bareVersion = (v: string) => v.replace(/^v(?=\d)/, "");
+export const majorOf = (v: string) => bareVersion(v).split(".")[0]!;
+export const compareVersions = (a: string, b: string) => bareVersion(a).localeCompare(bareVersion(b), "en", { numeric: true });
+const distinctVersions = (list: readonly string[]) => [...new Set(list.map(bareVersion))].sort(compareVersions);
 
 /** The one version that covers every fix given: all plain versions of one major line, the highest. Null when there is none. */
 export function safeTarget(fixed: readonly string[]): string | null {
-  const all = [...new Set(fixed)].sort(compareVersions);
+  const all = distinctVersions(fixed);
   return all.every((v) => PLAIN_VERSION.test(v)) && new Set(all.map(majorOf)).size === 1 ? all.at(-1)! : null;
 }
 
@@ -80,7 +82,7 @@ export function safeTarget(fixed: readonly string[]): string | null {
  * advisory, so each is named.
  */
 function fixWords(fixed: string[]): string {
-  const all = [...new Set(fixed)].sort(compareVersions);
+  const all = distinctVersions(fixed);
   const one = safeTarget(all) ?? (all.length === 1 ? all[0]! : null);
   return one ? `fixed in ${one}` : `fixes differ by advisory: ${all.join(", ")}`;
 }

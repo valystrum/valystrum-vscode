@@ -6,7 +6,11 @@ pre-release, one with an even minor number as a release.
 ## Unreleased
 
 - How to fix a finding: from the lightbulb on a marked line ("Valystrum: how to fix this") or a click on a finding in the side panel, a read-only panel shows what was found, why it matters, how to fix it, a bad and a good example, the CWE and the link to Valystrum. Where the session lists `advice`, Valystrum's advice for the rule is read with the rule id alone and kept in memory; otherwise the panel shows what the finding already has.
-- A vulnerable package in `package.json`, `requirements*.txt`, `go.mod`, `pom.xml` or a `.csproj` offers a quick fix that changes its version to the fixed one, when one safe target exists. It edits the text only.
+- A vulnerable package in `package.json`, `requirements*.txt`, `go.mod`, `pom.xml` or a `.csproj` offers a quick fix that changes its version to the fixed one for the known advisories of the current version; saving checks the file again. It edits the text only.
+- In `package.json`, a `^` or `~` range whose version in the `package-lock.json` beside it is vulnerable is underlined too. The quick fix keeps the operator; run `npm install` afterwards.
+- A click on a row under "Vulnerable packages" opens the manifest or lock file at that package's line.
+- A `pom.xml` dependency with exclusions is no longer read as the excluded artifact.
+- The list of features is read again while it lacks `advice`, and the how-to-fix panel says when there is no advice from the server.
 - The bill of materials view lists the repository's cryptography (algorithms, certificates, keys and TLS versions), grouped by post-quantum class.
 - The AI inventory is grouped by provider.
 - A package with several advisories no longer joins the fixed versions with "or": within one major version the highest is shown, otherwise each is named.

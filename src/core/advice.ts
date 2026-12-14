@@ -34,6 +34,9 @@ const section = (heading: string, ...texts: string[]): string => {
 };
 const example = (heading: string, code: string): string => (code.trim() ? `<h3>${escapeHtml(heading)}</h3>\n<pre class="code">${escapeHtml(code.trimEnd())}</pre>` : "");
 
+/** The scanner's hint for a rule with no fix of its own (the platform's GENERIC_SAST_HINT): it says nothing about how. */
+const GENERIC_HINT = "Review the flagged expression against the rule guidance";
+
 export function adviceHtml(f: Finding, advice: IdeAdvice | null, o: { note: string | null; link: string | null }): string {
   return page("How to fix", [
     `<h2>${escapeHtml(f.title || f.ruleId)}</h2>`,
@@ -41,7 +44,7 @@ export function adviceHtml(f: Finding, advice: IdeAdvice | null, o: { note: stri
     o.note ? `<p class="notice">${escapeHtml(o.note)}</p>` : "",
     section("What was found", f.message, advice?.what ?? ""),
     section("Why it matters", advice?.why ?? ""),
-    section("How to fix it", advice?.fix ?? "", f.fix),
+    section("How to fix it", advice?.fix ?? "", f.fix.startsWith(GENERIC_HINT) ? "" : f.fix),
     example("Bad example", advice?.bad ?? ""),
     example("Good example", advice?.good ?? ""),
     `<p class="meta">${escapeHtml([f.cwe, `Rule ${f.ruleId}`].filter(Boolean).join(". "))}</p>`,
