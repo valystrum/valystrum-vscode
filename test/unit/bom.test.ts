@@ -46,7 +46,10 @@ describe("the bill of materials view's model", () => {
     const [r] = bomOf(data([pkg("z", "npm", ["high"], { fixed: "" })])).ecosystems[0]!.packages;
     assert.match(describeBomPackage(r!), /no fixed version known/);
     // Two advisories fixed apart, one with no fix: the highest fix is named, and the unfixed one is counted.
-    const mixed = { ...r!, advisories: ["11.0.8", "11.0.1", ""].map((fixedVersion, n) => ({ ...r!.advisories[0]!, cve: `CVE-2026-${n}`, fixedVersion })) };
-    assert.match(describeBomPackage(mixed), /3 advisories, worst high, fixed in 11\.0\.8, 1 without a fix, /);
+    const fixedAt = (...v: string[]) => describeBomPackage({ ...r!, advisories: v.map((fixedVersion, n) => ({ ...r!.advisories[0]!, cve: `CVE-2026-${n}`, fixedVersion })) });
+    assert.match(fixedAt("11.0.9", "11.0.10", ""), /3 advisories, worst high, fixed in 11\.0\.10, 1 without a fix, /);
+    // Across major lines, or with a pre-release, the higher version may still carry the lower one's advisory: each is named.
+    assert.match(fixedAt("14.1.1", "13.5.9"), /fixes differ by advisory: 13\.5\.9, 14\.1\.1, /);
+    assert.match(fixedAt("2.0.0", "2.0.0-rc.1"), /fixes differ by advisory: /);
   });
 });

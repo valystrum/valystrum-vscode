@@ -256,6 +256,20 @@ describe("the platform of v0.56.0: the session, the remote, the requests to clos
     assert.ok(!unknown.api.unavailable.has("aiInventory"), "a body that names a code is not 'no such route'");
   });
 
+  it("reads the cryptography inventory by the folder's remote alone, validates it and takes a bare 404 as an older Valystrum", async () => {
+    const inv = { repository: { id: "r1", fullName: "acme/web" }, items: [{ kind: "protocol", name: "TLS 1.0", pqClass: "broken", weak: "TLS 1.0 is deprecated", review: "unreviewed", expires: null }], truncated: false };
+    const t = setup(() => ok(inv));
+    const r = await t.api.cryptoInventory({ remote: "https://github.com/acme/web.git" });
+    assert.deepEqual(r.ok && "data" in r ? r.data : null, inv);
+    const u = new URL(t.http.calls[0]!.url);
+    assert.deepEqual([u.pathname, [...u.searchParams.keys()], t.http.calls[0]!.method, t.http.calls[0]!.body], ["/api/ide/crypto-inventory", ["remote"], "GET", undefined]);
+    const bad = setup(() => ok({ ...inv, items: [{ ...inv.items[0], pqClass: "safe" }] }));
+    assert.equal(failure(await bad.api.cryptoInventory({ repo: "acme/web" })).kind, "unavailable");
+    const old = setup(() => reply(404, ""));
+    assert.equal(failure(await old.api.cryptoInventory({ repo: "acme/web" })).kind, "feature_unavailable");
+    assert.ok(old.api.unavailable.has("cryptoInventory"));
+  });
+
   it("asks for a repository by the folder's remote, encoded, and never by a typed name", async () => {
     const t = setup(() => ok(findings));
     await t.api.findings({ remote: "https://github.com/acme/web.git" }, "main", undefined);

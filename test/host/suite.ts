@@ -20,7 +20,7 @@ type TestApi = {
   mcpAvailable(): boolean;
   mcpEnabled(): boolean;
   stateDump(): string;
-  folders(): Array<{ repo: { state: { kind: string }; name: string | null; all(min: string, quiet: boolean): Found[] }; requests: { requests: Array<{ id: string; state: string; findingId: string; decisions: unknown[] }> }; inventory: { loaded: boolean; truncated: boolean; items: Array<{ kind: string; name: string }> } }>;
+  folders(): Array<{ repo: { state: { kind: string }; name: string | null; all(min: string, quiet: boolean): Found[] }; requests: { requests: Array<{ id: string; state: string; findingId: string; decisions: unknown[] }> }; inventory: { loaded: boolean; truncated: boolean; items: Array<{ kind: string; name: string }> }; crypto: { items: unknown[]; loaded: boolean } }>;
 };
 let api: TestApi;
 
@@ -372,6 +372,12 @@ test("the AI inventory is read by the folder's remote and listed read only, from
   assert.deepEqual(pkg.contributes.commands.filter((c) => /inventory/i.test(c.command)), [], "no command changes an inventory row");
 });
 
+test("the cryptography inventory is read by the folder's remote, from the session that names it", async () => {
+  assert.equal(api.controller.offers("cryptoInventory"), true);
+  await waitFor("the cryptography", () => api.folders()[0]!.crypto.items.length === 1);
+  assert.deepEqual((await calls("/api/ide/crypto-inventory"))[0]!.query, { remote: "https://github.com/acme/web.git" });
+});
+
 test("a session that lists only some features hides the others, without asking for them", async () => {
   await control("config", { features: ["bom"] });
   try {
@@ -379,11 +385,11 @@ test("a session that lists only some features hides the others, without asking f
     await vscode.commands.executeCommand("valystrum.refresh");
     await waitFor("the other features off", () => !api.controller.offers("explain") && !api.controller.offers("exceptionRequests") && !api.controller.offers("aiInventory"));
     assert.equal(api.controller.offers("bom"), true);
-    await waitFor("the inventory emptied", () => !api.folders()[0]!.inventory.loaded);
+    await waitFor("the inventories emptied", () => !api.folders()[0]!.inventory.loaded && !api.folders()[0]!.crypto.loaded);
     const after = (await log()).slice(before);
     assert.ok(!after.some((l) => l.path === "/api/ide/exception-requests" || l.path === "/api/ide/explain"), "no call for a feature the session did not list");
   } finally {
-    await control("config", { features: ["bom", "exceptions", "explain", "ai-inventory"] });
+    await control("config", { features: ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory"] });
   }
   await vscode.commands.executeCommand("valystrum.refresh");
   await waitFor("all offered again", () => api.controller.offers("explain") && api.controller.offers("exceptionRequests") && api.controller.offers("aiInventory"));
@@ -396,7 +402,7 @@ test("a session with no list of features (an older Valystrum) is probed as befor
     await new Promise((r) => setTimeout(r, 600));
     assert.equal(api.controller.offers("explain") && api.controller.offers("exceptionRequests") && api.controller.offers("aiInventory"), true);
   } finally {
-    await control("config", { features: ["bom", "exceptions", "explain", "ai-inventory"] });
+    await control("config", { features: ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory"] });
   }
 });
 

@@ -63,16 +63,26 @@ export function bomOf(d: IdeFindings): Bom {
   };
 }
 
+/**
+ * The fixes of a package's advisories as words. The highest one covers the others only when all are plain versions of one
+ * major line: across majors (13.5.9 and 14.1.1) or with a pre-release, the higher one may still be open to the lower one's
+ * advisory, so each is named.
+ */
+function fixWords(fixed: string[]): string {
+  const all = [...new Set(fixed)].sort((a, b) => a.localeCompare(b, "en", { numeric: true }));
+  const oneLine = all.every((v) => /^v?\d+(\.\d+)*$/.test(v)) && new Set(all.map((v) => v.replace(/^v/, "").split(".")[0])).size === 1;
+  return oneLine || all.length === 1 ? `fixed in ${all.at(-1)}` : `fixes differ by advisory: ${all.join(", ")}`;
+}
+
 /** One line for a package: its advisories and what the licence policy says. Plain text. */
 export function describeBomPackage(p: BomPackage): string {
   const parts: string[] = [];
   if (p.advisories.length) {
-    // The highest of the fixed versions is the one that fixes every advisory that has a fix.
-    const fix = p.advisories.map((a) => a.fixedVersion).filter(Boolean).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1);
+    const fixes = p.advisories.map((a) => a.fixedVersion).filter(Boolean);
     const unfixed = p.advisories.filter((a) => !a.fixedVersion).length;
     parts.push(`${p.advisories.length} ${p.advisories.length === 1 ? "advisory" : "advisories"}, worst ${p.worst}`);
     if (p.advisories.some((a) => a.kev)) parts.push("known exploited");
-    parts.push(fix ? `fixed in ${fix}${unfixed ? `, ${unfixed} without a fix` : ""}` : "no fixed version known");
+    parts.push(fixes.length ? `${fixWords(fixes)}${unfixed ? `, ${unfixed} without a fix` : ""}` : "no fixed version known");
   }
   parts.push(`licence ${p.licence || "not reported"}${concern(p.licenceRisk) ? `: ${p.licenceRisk.trim().toLowerCase()} risk` : ""}`);
   return parts.join(", ");

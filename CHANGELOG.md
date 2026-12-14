@@ -7,7 +7,7 @@ pre-release, one with an even minor number as a release.
 
 - The bill of materials view lists the repository's cryptography (algorithms, certificates, keys and TLS versions), grouped by post-quantum class.
 - The AI inventory is grouped by provider.
-- A package with several advisories shows the one version that fixes them all, not every fixed version joined with "or".
+- A package with several advisories no longer joins the fixed versions with "or": within one major version the highest is shown, otherwise each is named.
 
 ## 0.1.0 (2026-12-12)
 

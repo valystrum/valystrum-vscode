@@ -13,7 +13,7 @@ describe("the cryptography inventory", () => {
     assert.doesNotMatch(describeCryptoItem(item({ name: "a\u202eb\nc" })).name, /[\u202e\n]/);
   });
   it("groups by post-quantum class, what to replace first, leaving an empty class out", () => {
-    const g = groupCryptoByClass([item(), item({ name: "RSA", pqClass: "quantum_vulnerable" }), item({ name: "MD5", pqClass: "broken" }), item({ name: "AES-256" })]);
-    assert.deepEqual(g.map((x) => [x.label, x.items.map((i) => i.name)]), [["Broken or deprecated", ["MD5"]], ["Quantum-vulnerable", ["RSA"]], ["Quantum-resilient for now", ["SHA-256", "AES-256"]]]);
+    const g = groupCryptoByClass([item(), item({ name: "RSA", pqClass: "quantum_vulnerable" }), item({ name: "MD5", pqClass: "broken" }), item({ name: "AES-256" }), item({ name: "CMS", pqClass: "unknown" })]);
+    assert.deepEqual(g.map((x) => [x.label, x.items.map((i) => i.name)]), [["Broken or deprecated", ["MD5"]], ["Quantum-vulnerable", ["RSA"]], ["Unknown", ["CMS"]], ["Quantum-resilient for now", ["SHA-256", "AES-256"]]]);
   });
 });
