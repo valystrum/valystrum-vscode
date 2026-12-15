@@ -7,6 +7,7 @@
  * A refresh therefore runs under a lock the caller provides (shared by every window), and after the lock is taken the
  * stored session is read again: if another window has already renewed it, that session is used and nothing is sent.
  */
+import { serverWait } from "./backoff.ts";
 import type { Http } from "./http.ts";
 import { refreshTokens, revokeToken, type OAuthFailure, type Tokens } from "./oauth.ts";
 
@@ -71,6 +72,8 @@ const RENEW_BEFORE_MS = 60_000;
 
 export class SessionManager {
   private inflight: Promise<TokenAnswer> | null = null;
+  /** Until when Valystrum asked this window not to renew (a 429 on the token endpoint). */
+  private waitUntil = 0;
   private readonly deps: { http: Http; store: SessionStore; lock: RefreshLock; now?: () => number; onSignedOut?: (why: "ended" | "unregistered") => void };
   constructor(deps: { http: Http; store: SessionStore; lock: RefreshLock; now?: () => number; onSignedOut?: (why: "ended" | "unregistered") => void }) { this.deps = deps; }
 
@@ -92,6 +95,9 @@ export class SessionManager {
       if (!s) return { ok: false, reason: "signed_out" } as const;
       const fresh = s.tokens.accessToken !== rejected && s.tokens.accessExpiresAt - this.now() > RENEW_BEFORE_MS;
       if (fresh) return { ok: true, token: s.tokens.accessToken } as const;
+      // Valystrum asked to wait: no token call until then, whichever path asks (the hand-out, or a renewal after a 401).
+      const wait = this.waitUntil - this.now();
+      if (wait > 0) return { ok: false, reason: "rate_limited", retryAfterSec: Math.ceil(wait / 1000) } as const;
 
       const r = await refreshTokens(this.deps.http, { baseUrl: s.baseUrl, clientId: s.clientId, refreshToken: s.tokens.refreshToken }, this.now());
       if (r.ok) {
@@ -154,7 +160,10 @@ export class SessionManager {
   }
 
   private async failed(f: OAuthFailure, used: StoredSession): Promise<TokenAnswer> {
-    if (f.kind === "rate_limited") return { ok: false, reason: "rate_limited", retryAfterSec: f.retryAfterSec };
+    if (f.kind === "rate_limited") {
+      this.waitUntil = this.now() + serverWait(f.retryAfterSec) * 1000;
+      return { ok: false, reason: "rate_limited", retryAfterSec: f.retryAfterSec };
+    }
     // Only the server's clear answer that the grant or the registration is gone ends the session. Anything else (no
     // answer, a 5xx, a firewall's 403 or 404 page, a 408, an invalid_request) says nothing about the grant: it cannot be
     // renewed now, the session is kept, and the next request tries again.

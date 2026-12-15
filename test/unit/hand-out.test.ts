@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import { readRenewAnswer, readSignInAnswer, TokenDesk, tokenSource } from "../../src/core/hand-out.ts";
+import { IdeApi } from "../../src/core/api.ts";
 import { endLegacySession, SessionManager, type StoredSession } from "../../src/core/session.ts";
 import { mockHttp, reply } from "./helpers.ts";
 
@@ -96,6 +97,44 @@ describe("the workspace part's token source", () => {
     const failing = { session: async () => { throw new Error("no provider"); }, renew: async () => { throw new Error("command not found"); } };
     assert.deepEqual(await tokenSource(BASE, failing).token(), { ok: false, reason: "signed_out" });
     assert.deepEqual(await tokenSource(BASE, failing).token("x"), { ok: false, reason: "unreachable" });
+  });
+});
+
+describe("a wait Valystrum asks for on the token endpoint (429)", () => {
+  // Both parts over one clock, as in one editor: the sign-in part's desk and the workspace part's token source.
+  function wired(retryAfter: string) {
+    let clock = 0, s: StoredSession | null = stored({ accessExpiresAt: 0 });
+    const http = mockHttp((req) => (req.url.endsWith("/api/oauth/token") ? reply(429, {}, { "retry-after": retryAfter }) : reply(401, { ok: false, error: { code: "invalid_token", message: "Expired." } })));
+    const manager = new SessionManager({ http, now: () => clock, store: { read: async () => s, write: async (v) => { s = v; }, clear: async () => { s = null; } }, lock: { run: (fn) => fn() } });
+    const d = new TokenDesk({ address: () => BASE, manager: () => manager, read: async () => s });
+    const source = tokenSource(BASE, { session: async () => (await d.sessions([BASE]))[0], renew: (baseUrl, refused) => d.renew({ baseUrl, refused }) }, () => clock);
+    const api = new IdeApi({ baseUrl: BASE, http, session: source, clientVersion: "0.1.2" });
+    const tokenCalls = () => http.calls.filter((c) => c.url.endsWith("/api/oauth/token")).length;
+    return { api, d, http, tokenCalls, at: (ms: number) => { clock = ms; } };
+  }
+  it("is remembered: a request makes one token call, and none is made, nor a token sent, until the wait ends", async () => {
+    const w = wired("30");
+    const first = await w.api.session();
+    assert.equal(first.ok, false);
+    assert.equal(w.tokenCalls(), 1, "the renewal after the refused token asked the token endpoint again");
+    assert.equal(w.http.calls.length, 2, "one token call and the request the editor's session could not hold back");
+    w.at(29_000);
+    const second = await w.api.session();
+    assert.equal(!second.ok && second.failure.kind, "rate_limited");
+    assert.equal(w.http.calls.length, 2, "a request in the wait sent something");
+    w.at(31_000);
+    await w.api.session();
+    assert.equal(w.tokenCalls(), 2, "after the wait the renewal is tried again");
+  });
+  it("is held for at most 15 minutes, whatever the server asks", async () => {
+    const w = wired("100000");
+    await w.d.sessions([BASE]);
+    w.at(899_000);
+    await w.d.sessions([BASE]);
+    assert.equal(w.tokenCalls(), 1);
+    w.at(901_000);
+    await w.d.sessions([BASE]);
+    assert.equal(w.tokenCalls(), 2);
   });
 });
 

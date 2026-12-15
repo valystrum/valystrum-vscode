@@ -6,6 +6,7 @@
  * runs on the remote machine in a remote window, asks for that session before a request, and after a refused token asks
  * the sign-in part to renew: that answer says whether it could, never a token.
  */
+import { serverWait } from "./backoff.ts";
 import type { SessionManager, StoredSession, TokenAnswer, TokenSource } from "./session.ts";
 
 /** The editor's authentication provider id. */
@@ -77,12 +78,20 @@ export function readSignInAnswer(v: unknown): SignInAnswer {
   return { ok: false, message: typeof r.message === "string" ? r.message : "The sign-in did not finish.", ...(r.cancelled === true ? { cancelled: true } : {}) };
 }
 
-/** The workspace part's token source: the handed session's access token, and a renewal asked for after a refusal. */
-export function tokenSource(baseUrl: string, part: SignInPart): TokenSource {
+/**
+ * The workspace part's token source: the handed session's access token, and a renewal asked for after a refusal. When
+ * that renewal is asked to wait, every request waits too (up to 15 minutes), instead of sending the token that was
+ * refused and asking again.
+ */
+export function tokenSource(baseUrl: string, part: SignInPart, now: () => number = Date.now): TokenSource {
+  let waitUntil = 0;
   return {
     async token(rejected?: string): Promise<TokenAnswer> {
+      const wait = waitUntil - now();
+      if (wait > 0) return { ok: false, reason: "rate_limited", retryAfterSec: Math.ceil(wait / 1000) };
       if (rejected) {
         const r = readRenewAnswer(await part.renew(baseUrl, rejected).catch(() => null));
+        if (!r.ok && r.reason === "rate_limited") waitUntil = now() + serverWait(r.retryAfterSec) * 1000;
         if (!r.ok) return r;
       }
       const s = await part.session(baseUrl).catch(() => undefined);
