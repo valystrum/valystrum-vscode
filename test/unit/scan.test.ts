@@ -202,13 +202,15 @@ describe("a file the person stopped", () => {
     r.c.dispose();
   });
 
-  it("is never sent once the queue is cleared, also when it waited after a busy answer", async () => {
+  it("is never sent once the queue is cleared, also when it waited after a busy answer, and nothing says it is delayed", async () => {
     const r = rig(() => failure("rate_limited", { retryAfterSec: 1 }));
     r.c.enqueueNow([{ path: "a.ts", content: "a" }]);
     await until(() => r.calls.length === 1 && r.states.at(-1)?.kind === "delayed");
     r.c.clear(); // checking on save switched off
+    assert.equal(r.states.at(-1)?.kind, "idle", "the status bar no longer says a check is delayed");
     await new Promise((x) => setTimeout(x, 80));
     assert.equal(r.calls.length, 1);
+    assert.equal(r.states.at(-1)?.kind, "idle");
     r.c.dispose();
   });
 });

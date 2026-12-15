@@ -76,12 +76,13 @@ export class ScanController {
     this.schedule(0);
   }
 
-  /** Forget what is waiting (signed out, workspace closed). */
+  /** Forget what is waiting (signed out, checking switched off, workspace closed): nothing is delayed or checking any more. */
   clear(): void {
     clearTimeout(this.timer);
     this.pending.clear();
     this.inflight?.abort.abort();
     this.attempt = 0;
+    if (!this.disposed) this.d.onState({ kind: "idle" });
   }
 
   dispose(): void {
