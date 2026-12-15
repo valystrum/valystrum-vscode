@@ -3,7 +3,9 @@
 Versions follow [SemVer](https://semver.org). A version with an odd minor number (0.1.x, 0.3.x) is published as a
 pre-release, one with an even minor number as a release.
 
-## Unreleased
+## 0.1.1 (2026-12-15)
+
+Still a beta, released here on GitHub as a pre-release. The how-to-fix advice needs Valystrum platform v0.59.0 or newer; the cryptography view needs v0.58.0 or newer.
 
 - How to fix a finding: from the lightbulb on a marked line ("Valystrum: how to fix this") or a click on a finding in the side panel, a read-only panel shows what was found, why it matters, how to fix it, a bad and a good example, the CWE and the link to Valystrum. Where the session lists `advice`, Valystrum's advice for the rule is read with the rule id alone and kept in memory; otherwise the panel shows what the finding already has.
 - A vulnerable package in `package.json`, `requirements*.txt`, `go.mod`, `pom.xml` or a `.csproj` offers a quick fix that changes its version to the fixed one for the known advisories of the current version; saving checks the file again. It edits the text only.

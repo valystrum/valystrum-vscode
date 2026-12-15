@@ -2,7 +2,7 @@
   "name": "valystrum",
   "displayName": "Valystrum",
   "description": "See your organisation's Valystrum code findings, vulnerable packages and their context in the editor, ask to close a finding, and get an explanation of it (beta, not published yet).",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "preview": true,
   "publisher": "valystrum",
   "license": "MIT",
