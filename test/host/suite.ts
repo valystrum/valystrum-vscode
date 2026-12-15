@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { promises as fsp } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import * as vscode from "vscode";
 import { IDE_BETA } from "../../src/core/contract.ts";
 import { test, waitFor } from "./harness.ts";
@@ -271,6 +272,101 @@ test("vulnerable packages are underlined on their line, from names and versions 
   for (const want of ["fixed in 4.17.21", "KNOWN EXPLOITED (KEV)", "EPSS 12.3%", "CVE-2021-23337"]) assert.ok(d.message.includes(want), want);
   const req = (await calls("/api/ide/packages/check"))[0]!;
   assert.deepEqual(req.body, { packages: [{ ecosystem: "npm", name: "lodash", version: "4.17.20" }] });
+});
+
+test("a file git ignores is not sent when it is saved", async () => {
+  const before = (await calls("/api/ide/scan")).length;
+  for (const rel of ["src/local.ts", "src/c.ts"]) {
+    const doc = await vscode.workspace.openTextDocument(file(rel));
+    const editor = await vscode.window.showTextDocument(doc);
+    await editor.edit((e) => e.insert(new vscode.Position(0, 0), "// saved\n"));
+    await doc.save();
+  }
+  const sentPaths = async () => (await calls("/api/ide/scan")).slice(before).flatMap((c) => c.body.files.map((f: { path: string }) => f.path));
+  // c.ts, saved with it, shows that git answered and the save went through.
+  await waitFor("c.ts sent", async () => (await sentPaths()).includes("src/c.ts"), 10000);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.ok(!(await sentPaths()).includes("src/local.ts"), "the ignored file was never sent");
+});
+
+test("a file of another git repository inside the open one is not sent", async () => {
+  const before = (await log()).length;
+  for (const rel of ["libs/inner/a.ts", "src/c.ts"]) {
+    const doc = await vscode.workspace.openTextDocument(file(rel));
+    const editor = await vscode.window.showTextDocument(doc);
+    await editor.edit((e) => e.insert(new vscode.Position(0, 0), "// saved again\n"));
+    await doc.save();
+  }
+  const sent = async () => (await log()).slice(before).filter((l) => l.path === "/api/ide/scan").flatMap((c) => c.body.files.map((f: { path: string }) => f.path));
+  await waitFor("c.ts sent", async () => (await sent()).includes("src/c.ts"), 10000);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.ok(!(await sent()).some((p: string) => p.startsWith("libs/inner/")), "nothing of the inner repository");
+  assert.ok(!JSON.stringify((await log()).slice(before)).includes("INNER_TOKEN"), "its remote's token reached no request");
+});
+
+test("package names go only for a manifest of the open repository: never a nested one, an excluded folder or a file outside", async () => {
+  const outside = await fsp.mkdtemp(join(tmpdir(), "valystrum-outside-"));
+  const manifest = (name: string) => `{\n  "dependencies": {\n    "${name}": "2.0.0"\n  }\n}\n`;
+  await fsp.mkdir(join(FIXTURE, "node_modules", "excluded"), { recursive: true });
+  await fsp.writeFile(join(FIXTURE, "node_modules", "excluded", "package.json"), manifest("is-excluded"));
+  await fsp.writeFile(join(outside, "package.json"), manifest("is-outside"));
+  await fsp.mkdir(join(FIXTURE, "apps", "web"), { recursive: true });
+  await fsp.writeFile(join(FIXTURE, "apps", "web", "package.json"), manifest("is-checked"));
+  const asked = async () => (await calls("/api/ide/packages/check")).flatMap((c) => c.body.packages.map((p: { name: string }) => p.name));
+  try {
+    for (const uri of [file("libs/inner/package.json"), file("node_modules/excluded/package.json"), vscode.Uri.file(join(outside, "package.json")), file("apps/web/package.json")]) {
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+    }
+    // The manifest of the open repository is checked: the gate is open for it.
+    await waitFor("apps/web checked", async () => (await asked()).includes("is-checked"), 10000);
+    await new Promise((r) => setTimeout(r, 1000));
+    const names = await asked();
+    for (const n of ["left-pad", "is-excluded", "is-outside"]) assert.ok(!names.includes(n), `${n} was sent`);
+  } finally {
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    await fsp.rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("Scan changed files sends what is saved on disk, never text typed and not saved", async () => {
+  const doc = await vscode.workspace.openTextDocument(file("src/c.ts"));
+  const editor = await vscode.window.showTextDocument(doc);
+  await editor.edit((e) => e.insert(new vscode.Position(0, 0), "// UNSAVED_7d2e\n"));
+  const before = (await calls("/api/ide/scan")).length;
+  try {
+    const sent = await waitFor("a scan of c.ts", async () => {
+      await vscode.commands.executeCommand("valystrum.scanChanged");
+      await new Promise((r) => setTimeout(r, 500));
+      return (await calls("/api/ide/scan")).slice(before).flatMap((c) => c.body.files as Array<{ path: string; content: string }>).find((f) => f.path === "src/c.ts");
+    }, 12000);
+    assert.ok(!sent.content.includes("UNSAVED_7d2e"), "the unsaved text was not sent");
+    assert.equal(sent.content, await fsp.readFile(join(FIXTURE, "src", "c.ts"), "utf8"));
+  } finally {
+    await vscode.window.showTextDocument(doc);
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+  }
+});
+
+test("switching checking on save off empties the queue: a file waiting after a busy answer is not sent", async () => {
+  const cfg = () => vscode.workspace.getConfiguration("valystrum");
+  await control("config", { scanStatus: "delayed" });
+  try {
+    const before = (await calls("/api/ide/scan")).length;
+    const doc = await vscode.workspace.openTextDocument(file("src/c.ts"));
+    const editor = await vscode.window.showTextDocument(doc);
+    await editor.edit((e) => e.insert(new vscode.Position(0, 0), "// queued\n"));
+    await doc.save();
+    await waitFor("the first try", async () => (await calls("/api/ide/scan")).length > before, 10000);
+    await waitFor("delayed", () => phase().phase === "delayed");
+    await cfg().update("scanOnSave", false, vscode.ConfigurationTarget.Global);
+    const n = (await calls("/api/ide/scan")).length;
+    await new Promise((r) => setTimeout(r, 5000));
+    assert.equal((await calls("/api/ide/scan")).length, n, "nothing was sent after switching off");
+    assert.notEqual(phase().phase, "delayed", "the status bar no longer says a check is delayed");
+  } finally {
+    await cfg().update("scanOnSave", undefined, vscode.ConfigurationTarget.Global);
+    await control("config", { scanStatus: "ok" });
+  }
 });
 
 test("an expired access token is renewed once and the call goes through", async () => {
@@ -564,6 +660,20 @@ test("a remote with a password or token in its address is never sent, and the fo
   }
   await vscode.commands.executeCommand("valystrum.refresh");
   await waitFor("ready after restoring", () => phase().phase === "ready" || phase().phase === "scanning");
+});
+
+test("signing in again without signing out ends the previous connection on the server, and reads again", async () => {
+  type G = { id: string; revoked: boolean };
+  const before = (await control("grants")) as G[];
+  assert.equal(before.filter((g) => !g.revoked).length, 1, "one live connection");
+  const reads = (await calls("/api/ide/findings")).length;
+  await vscode.commands.executeCommand("valystrum.signIn");
+  await waitFor("a new grant", async () => ((await control("grants")) as G[]).length > before.length);
+  const after = (await control("grants")) as G[];
+  assert.deepEqual(after.filter((g) => !g.revoked).map((g) => g.id), [after.at(-1)!.id], "only the new connection is live");
+  await waitFor("findings read again", async () => (await calls("/api/ide/findings")).length > reads);
+  assert.ok(api.controller.signedIn);
+  assert.equal(await api.ownSession(), undefined);
 });
 
 test("signing out ends the grant on the server and forgets everything", async () => {

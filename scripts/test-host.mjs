@@ -31,12 +31,21 @@ function fixture(name) {
   writeFileSync(join(dir, "src", "b.ts"), "eval(input);\nconst accepted = 1;\n");
   writeFileSync(join(dir, "package.json"), '{\n  "dependencies": {\n    "lodash": "4.17.20"\n  }\n}\n');
   writeFileSync(join(dir, ".env"), "SECRET_TOKEN=abc123\n");
-  writeFileSync(join(dir, ".gitignore"), ".env\n");
-  const git = (...a) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.test", ...a], { cwd: dir, stdio: "ignore" });
-  git("init", "-q", "-b", "main");
-  git("remote", "add", "origin", "https://github.com/acme/web.git");
-  git("add", ".");
-  git("commit", "-q", "-m", "fixture");
+  // A file git ignores, though it is code the extension could check.
+  writeFileSync(join(dir, "src", "local.ts"), "eval(localOnly);\n");
+  writeFileSync(join(dir, ".gitignore"), ".env\nsrc/local.ts\n");
+  const git = (cwd, ...a) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.test", ...a], { cwd, stdio: "ignore" });
+  git(dir, "init", "-q", "-b", "main");
+  git(dir, "remote", "add", "origin", "https://github.com/acme/web.git");
+  git(dir, "add", ".");
+  git(dir, "commit", "-q", "-m", "fixture");
+  // Another repository inside this one (a clone), whose own remote carries a token: nothing of it may be sent.
+  const inner = join(dir, "libs", "inner");
+  mkdirSync(inner, { recursive: true });
+  writeFileSync(join(inner, "a.ts"), "eval(innerInput);\n");
+  writeFileSync(join(inner, "package.json"), '{\n  "dependencies": {\n    "left-pad": "1.3.0"\n  }\n}\n');
+  git(inner, "init", "-q", "-b", "main");
+  git(inner, "remote", "add", "origin", "https://dana:INNER_TOKEN_5e1f@git.example.test/inner.git");
   return dir;
 }
 
