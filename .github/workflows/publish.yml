@@ -39,7 +39,9 @@ jobs:
           cache: npm
       - id: info
         run: node scripts/release-info.ts "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-      - run: npm ci
+      # No install scripts here either: the build needs none (esbuild finds its binary in its locked platform package;
+      # @vscode/vsce-sign's binary is only for signing, which vsce package does not do).
+      - run: npm ci --ignore-scripts
       - run: npm audit --audit-level=high
       - run: npm run typecheck
       - run: npm run lint
@@ -76,8 +78,13 @@ jobs:
           PRERELEASE: ${{ needs.package.outputs.prerelease }}
         run: |
           test -f dist-vsix/valystrum.vsix && test -f dist-vsix/valystrum-sign-in.vsix
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # Empty when there is no release for the tag yet; "true" for a draft; "false" for a published one.
+          draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [ "$draft" = "true" ]; then
             gh release upload "$GITHUB_REF_NAME" dist-vsix/valystrum.vsix dist-vsix/valystrum-sign-in.vsix --clobber --repo "$GITHUB_REPOSITORY"
+          elif [ -n "$draft" ]; then
+            echo "::error::The release $GITHUB_REF_NAME is already published: its packages are never replaced. Tag a new version."
+            exit 1
           else
             flag=""
             if [ "$PRERELEASE" = "true" ]; then flag="--prerelease"; fi

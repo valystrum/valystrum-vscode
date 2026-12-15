@@ -19,9 +19,9 @@ From 0.1.2 a release is two extensions, built from this repository and released 
 ## What the workflow does on a tag `vX.Y.Z`
 
 1. Checks that the tag names the version in `package.json`, and that `sign-in/package.json` has the same version.
-2. Checks the locked dependencies for known weaknesses (`npm audit --audit-level=high`), then runs the type check, lint, unit tests and the extension host tests (both parts loaded).
+2. Installs the locked dependencies with their install scripts switched off (`npm ci --ignore-scripts`; the build needs none), checks them for known weaknesses (`npm audit --audit-level=high`), then runs the type check, lint, unit tests and the extension host tests (both parts loaded).
 3. Packages both, lists what each holds, and keeps both as the run's artifact `valystrum-vsix`. An odd minor version (0.1.x, 0.3.x) is packaged and published as a **pre-release**; an even minor (0.2.x) as a release. A pre-release channel therefore needs no second branch.
-4. Attaches both packages to a **draft** GitHub release for the tag (job `github-release`, the only job with `contents: write`). An owner reads the draft and publishes it by hand. Run again, it replaces the two files on the draft.
+4. Attaches both packages to a **draft** GitHub release for the tag (job `github-release`, the only job with `contents: write`). An owner reads the draft and publishes it by hand. Run again, it replaces the two files while the release is still a draft; once it is published, the job fails and replaces nothing, so the files people downloaded never change under a version.
 5. If `PUBLISH_ENABLED` is `true`: waits for approval of the `marketplace` environment, then publishes to the Visual Studio Marketplace with a short-lived Microsoft Entra ID token (`vsce publish --azure-credential`, signed in by `azure/login` with OpenID Connect): **the sign-in part first, then the main extension**, so the main one never reaches the Marketplace before the part it depends on. No Marketplace token is stored anywhere.
 6. If `OPEN_VSX_ENABLED` is `true` as well: waits for approval of the `open-vsx` environment, then publishes both packages to Open VSX in the same order with `ovsx`, a locked dev dependency, and the token `OVSX_PAT`, which only that approved job can read.
 
