@@ -12,7 +12,7 @@ import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
 import { isManifest, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
-import { inExcludedFolder, inNestedRepository, savedText, skipReason } from "../core/paths.ts";
+import { inExcludedFolder, inNestedRepository, packagesMayGo, savedText, skipReason } from "../core/paths.ts";
 import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
 import { credentialsSentence } from "../core/repo.ts";
 import { RepoController } from "../core/repo-controller.ts";
@@ -732,8 +732,9 @@ export class Controller implements vscode.Disposable {
   private async checkPackagesOf(doc: vscode.TextDocument): Promise<void> {
     if (doc.uri.scheme !== "file" || !isManifest(doc.uri.path) || !this.packages) return;
     const key = doc.uri.toString();
-    // A folder whose remote carries credentials sends nothing at all (SECURITY.md), its package names included.
-    if (!this.signedIn || !this.settings.checkPackages || !vscode.workspace.isTrusted || this.folderOf(doc.uri)?.f.git?.remoteProblem) { this.packageDiagnostics.delete(doc.uri); return; }
+    const at = this.folderOf(doc.uri);
+    const where = at && { rel: at.rel, repository: at.f.git !== null, credentials: at.f.git?.remoteProblem === "credentials" };
+    if (!this.signedIn || !this.settings.checkPackages || !vscode.workspace.isTrusted || !packagesMayGo(where, this.settings.excludedFolders)) { this.packageDiagnostics.delete(doc.uri); return; }
     this.packageChecks.get(key)?.abort();
     clearTimeout(this.packageRetry.get(key));
     const ac = new AbortController();

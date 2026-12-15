@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { batches, ignoreAnswer, inNestedRepository, savedText, isRepositoryPath, isScannableName, isSecretFileName, skipReason } from "../../src/core/paths.ts";
+import { batches, ignoreAnswer, inNestedRepository, packagesMayGo, savedText, isRepositoryPath, isScannableName, isSecretFileName, skipReason } from "../../src/core/paths.ts";
 
 describe("files that are secrets by name are never read", () => {
   for (const n of [".env", ".env.local", "prod.env", ".envrc", "server.pem", "id_rsa", "a/b/key.p12", ".npmrc", "kubeconfig", "dev.kubeconfig", "service-account-prod.json", "terraform.tfstate", "prod.tfvars", "credentials.json", "secrets.yaml", "x.secret"]) {
@@ -101,5 +101,26 @@ describe("a repository inside the repository", () => {
     const top = withGit(["src"]);
     assert.equal(await inNestedRepository("a.ts", top.has), false);
     assert.deepEqual(top.asked, [], "a file in the top folder asks nothing: the top folder's own .git is the repository");
+  });
+});
+
+describe("which manifests' package names may be sent", () => {
+  const ex = ["node_modules", "vendor"];
+  const at = (rel: string, over: Partial<{ repository: boolean; credentials: boolean }> = {}) => ({ rel, repository: true, credentials: false, ...over });
+  it("a manifest of a repository that is open", () => {
+    assert.equal(packagesMayGo(at("package.json"), ex), true);
+    assert.equal(packagesMayGo(at("apps/web/package.json"), ex), true);
+  });
+  it("never one outside every open folder, or in an open folder that is not a git repository", () => {
+    assert.equal(packagesMayGo(null, ex), false);
+    assert.equal(packagesMayGo(at("package.json", { repository: false }), ex), false);
+  });
+  it("never one in an excluded folder, at any depth", () => {
+    assert.equal(packagesMayGo(at("node_modules/lodash/package.json"), ex), false);
+    assert.equal(packagesMayGo(at("php/vendor/acme/lib/composer.lock"), ex), false);
+    assert.equal(packagesMayGo(at("vendor.json"), ex), true, "a file named like an excluded folder is not in it");
+  });
+  it("never one of a repository whose remote carries credentials", () => {
+    assert.equal(packagesMayGo(at("package.json", { credentials: true }), ex), false);
   });
 });
