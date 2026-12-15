@@ -3,6 +3,18 @@
 Versions follow [SemVer](https://semver.org). A version with an odd minor number (0.1.x, 0.3.x) is published as a
 pre-release, one with an even minor number as a release.
 
+## Unreleased
+
+- Findings are shown by default only on the lines your branch changed against the default branch, committed or not, and everywhere in a new file; the status bar counts those. The setting `valystrum.showOnlyChangedLines` shows every finding, and a workspace can only switch the filter off.
+- When the changed lines cannot be read, every finding is shown and the side panel says why.
+- The side panel lists the older findings of the file you have open apart, and says how many older findings it hides.
+- Will my PR pass?: a status bar item and the top of the side panel say pass, blocked or not checked, with your pipeline's gate rule from Valystrum, judging every finding of every changed file as the pipeline does. It appears only when your Valystrum offers the gate read.
+- Pass is said only when every changed file the editor can check was checked as it is now, and always with its limit: the pipeline also reads the whole diff for secrets and files the editor does not check.
+- Not a problem here: a quick fix and a side panel action that write a suppression comment with your reason above the line, in the file's own comment form, and then ask, with a plain No, whether to also ask an assessor to close the finding.
+- Fix with my assistant: a button on the How to fix panel, a quick fix and a command that hand the finding, the advice and a few lines around it to your chat assistant, or copy the prompt.
+- Scan changed files also takes the files your branch changed against the default branch, and skips a file already checked as it is now.
+- A request to close a finding that was sent, a copied prompt and an added comment are confirmed in the status bar, not in a pop-up.
+
 ## 0.1.2 (2026-12-15)
 
 - The extension is on the Visual Studio Marketplace as `valystrum.valystrum`: the README says how to install it from there, and the side panel no longer says it is not published.
