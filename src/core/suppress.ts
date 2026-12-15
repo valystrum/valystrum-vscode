@@ -1,26 +1,28 @@
 /**
- * "Not a problem here": a comment above a finding's line, in the file's own comment syntax, that the pipeline's scanner
- * reads as an inline suppression with the developer's reason: `nosemgrep: <rule> -- <reason>` for a code finding (Opengrep),
+ * "Not a problem here": a comment by a finding's line, in the file's own comment syntax, that the pipeline's scanner reads
+ * as an inline suppression with the developer's reason: `nosemgrep: <rule> -- <reason>` for a code finding (Opengrep),
  * `trivy:ignore:<check> -- <reason>` for an infrastructure finding (Trivy). The pipeline records such a finding as silenced
- * (the platform's DR-1494), and it does not block. A secret is never silenced from here. No editor imports.
+ * (the platform's DR-1494), and it does not block. A secret is never silenced from here. Where the comment may go is read
+ * from the file's own text (lexical.ts); when that cannot be told safely, nothing is written. No editor imports.
  */
+import { lineStates } from "./lexical.ts";
 import type { Finding } from "./model.ts";
 
-export interface CommentStyle { open: string; close: string; /** The separator before the reason ("--" may not appear inside an XML comment). */ sep: string }
+export interface CommentStyle { open: string; close: string }
 
-const LINE = (open: string): CommentStyle => ({ open, close: "", sep: "--" });
-const STYLES: ReadonlyArray<[CommentStyle, readonly string[]]> = [
-  [LINE("//"), ["javascript", "javascriptreact", "typescript", "typescriptreact", "java", "go", "csharp", "scala", "kotlin", "swift", "c", "cpp", "objective-c", "objective-cpp", "rust", "dart", "groovy", "php", "jsonc", "fsharp", "proto3", "solidity"]],
-  [LINE("#"), ["python", "ruby", "shellscript", "yaml", "dockerfile", "terraform", "hcl", "perl", "r", "powershell", "makefile", "toml", "coffeescript", "elixir", "julia", "nix", "properties", "helm"]],
-  [LINE("--"), ["sql", "lua", "haskell", "elm", "ada", "plsql"]],
-  [{ open: "<!--", close: "-->", sep: "--" }, ["html", "markdown"]],
-  [{ open: "<!--", close: "-->", sep: "-" }, ["xml", "xsl"]],
-];
+const SLASH: CommentStyle = { open: "//", close: "" };
+const HASH: CommentStyle = { open: "#", close: "" };
+/** A comment between a JSX element's tags: a `//` line there would be shown as text. */
+export const JSX_COMMENT: CommentStyle = { open: "{/*", close: "*/}" };
+/** The languages the checks have rules for (paths.ts: isScannableName), by the editor's language id. */
+const STYLES: Record<string, CommentStyle> = {
+  javascript: SLASH, javascriptreact: SLASH, typescript: SLASH, typescriptreact: SLASH, java: SLASH, scala: SLASH, go: SLASH, csharp: SLASH,
+  python: HASH, terraform: HASH, hcl: HASH, yaml: HASH, dockercompose: HASH, "github-actions-workflow": HASH, "azure-pipelines": HASH, dockerfile: HASH,
+};
 
-/** The comment form of an editor language id, or null for a language without one (JSON, plain text) or one this does not know. */
+/** The comment form of an editor language id, or null for one this does not write in (JSON, plain text, a language without rules). */
 export function commentStyleOf(languageId: string): CommentStyle | null {
-  for (const [style, ids] of STYLES) if (ids.includes(languageId)) return style;
-  return null;
+  return Object.hasOwn(STYLES, languageId) ? STYLES[languageId]! : null;
 }
 
 /** A rule id as it may be written in a file: no space, quote, comment closer or line break can come in with it. */
@@ -49,27 +51,118 @@ export function checkSuppressionReason(text: string): string | undefined {
   return undefined;
 }
 
-/** A reason made safe to put inside a comment: one line (no break of any kind), no closer, and for XML no "--". */
+/** A reason made safe to put inside a comment: one line (no break of any kind), and in a block comment no `*\/` to close it. */
 export function cleanReason(text: string, style: CommentStyle): string {
   let t = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, REASON_MAX);
-  // With no "--" left, the reason can neither close the comment ("-->") nor break an XML one.
-  if (style.close) t = t.replace(/-{2,}/g, "-");
+  if (style.close) t = t.replace(/\*\//g, "* /");
   return t;
 }
 
-/** The text to insert above the finding's line (`lineText`, without its line ending), ending with the file's own line ending. */
+/** The comment line to insert above the finding's line (`lineText`, without its line ending), ending with the file's own line ending. */
 export function suppressionInsert(o: { style: CommentStyle; marker: string; reason: string; lineText: string; eol: "\n" | "\r\n" }): { ok: true; text: string } | { ok: false; message: string } {
   const reason = cleanReason(o.reason, o.style);
   if (!reason) return { ok: false, message: "Write why this is not a problem here." };
-  if (o.style.close && o.marker.includes("--")) return { ok: false, message: "This rule id cannot be written in a comment of this file, so nothing was changed." };
   const indent = /^[ \t]*/.exec(o.lineText.replace(/\r$/, ""))![0];
-  const body = `${o.style.open} ${o.marker} ${o.style.sep} ${reason}${o.style.close ? ` ${o.style.close}` : ""}`;
-  return { ok: true, text: `${indent}${body}${o.eol}` };
+  return { ok: true, text: `${indent}${o.style.open} ${o.marker} -- ${reason}${o.style.close ? ` ${o.style.close}` : ""}${o.eol}` };
 }
 
-/** Whether a line already carries this marker (the line above a finding: it was marked before). */
+/** Whether a line already carries this marker. */
 export const hasMarker = (line: string | undefined, marker: string): boolean => {
   if (line === undefined) return false;
   const at = line.indexOf(marker);
   return at >= 0 && !/[A-Za-z0-9._:/-]/.test(line.charAt(at + marker.length));
 };
+
+/** A line that is a comment and nothing else (C#'s `#pragma` and `#region` count: nothing may come between them and the code either). */
+const COMMENT_LINE = /^\s*(?:\/\/|#|\/\*|\{\s*\/\*)/;
+/** A comment that tells a tool about the line below it (or the code from here on), by the tool's own words. */
+const DIRECTIVE = /^\s*(?:\/\/|#|\/\*|\{\s*\/\*)\s*(?:nosem|trivy:|tfsec:|eslint|@ts-|ts-|tslint:|prettier-ignore|biome-ignore|deno-lint|istanbul|c8\s|v8\s|noqa|type:\s*ignore|pylint:|pyright:|mypy:|fmt:|isort:|#?\s*nosec|#?\s*pragma|nolint|go:|\+build|lint:|hadolint|checkov:|kics|yamllint|noinspection|resharper|sonar|nosonar|codeql|lgtm|coverage:|webpackIgnore|@vite-ignore)/i;
+const TRIVY = /^\s*#\s*(?:trivy|tfsec):ignore:/i;
+/** Opengrep reads a `nosemgrep` on the line above only when nothing but punctuation and space comes before it. */
+const NOSEM_ABOVE = /^[^A-Za-z0-9]*\snosem(?:grep)?\b(:?)[ \t]?(.*)$/i;
+/** Where a `nosemgrep` comment's list of ids ends: its reason (` -- `), or the end of a block or JSX comment. */
+const IDS_END = /\s--(?:\s|$)|\s*\*\/\}?\s*$/;
+
+/** The rule ids a `nosemgrep` line above names, [] for one that names none (it silences every rule), or null for no such line. */
+function nosemIds(line: string): string[] | null {
+  const m = NOSEM_ABOVE.exec(line);
+  if (!m) return null;
+  if (!m[1]) return [];
+  const tail = m[2]!;
+  const end = IDS_END.exec(tail);
+  return (end ? tail.slice(0, end.index) : tail).split(/[\s,]+/).filter(Boolean);
+}
+
+/** Adds an id to the `nosemgrep` line above, with its reason after the line's own: Opengrep reads every id of the list. */
+function combined(line: string, id: string, reason: string): string {
+  const m = /^(.*?\bnosem(?:grep)?:[ \t]?)(.*)$/i.exec(line)!;
+  let tail = m[2]!, close = "";
+  const c = /\s*\*\/\}?\s*$/.exec(tail);
+  if (c) { close = c[0]; tail = tail.slice(0, c.index); }
+  const sep = /\s--(?:\s|$)/.exec(tail);
+  const ids = (sep ? tail.slice(0, sep.index) : tail).trimEnd();
+  const said = sep ? tail.slice(sep.index).trimEnd() : "";
+  return `${m[1]}${ids}, ${id}${said ? `${said}; ${id}: ${reason}` : ` -- ${id}: ${reason}`}${close}`;
+}
+
+/** Where the comment goes: a new line above the finding's (`line`, from 0), or a line changed in place. */
+export interface Placement { line: number; replace: boolean; text: string; how: "above" | "combined" | "inline" }
+export type PlaceResult = { ok: true; edit: Placement } | { ok: false; message: string; already?: true };
+
+const NOTHING = "so nothing was added. You can add the comment by hand, or ask to close the finding in Valystrum.";
+
+/**
+ * Where "Not a problem here" writes, read from the file's text as it is now (`lines`, without line endings; `at`, the
+ * finding's line from 0):
+ * - above the finding's line, in the file's comment form; `{/* *\/}` between a JSX element's tags;
+ * - a `nosemgrep` line already above gets this rule's id added to its list (`nosemgrep: a, b -- reason a; b: reason b`),
+ *   since Opengrep reads only the one line above; a Trivy line above stays, and the new one goes under it (Trivy reads
+ *   the ignore lines above a finding as one block);
+ * - another tool's directive above (eslint-disable-next-line, @ts-expect-error, noqa, //go:embed, #pragma, hadolint, a
+ *   Trivy line for a code finding) is not pushed off its line: a `nosemgrep` goes at the end of the finding's own line
+ *   instead, when that line ends in code; else, and for Trivy, nothing is written;
+ * - nothing either inside a string, template literal, text block, heredoc or YAML block scalar, on a line joined to the
+ *   one above, or anywhere the lexer cannot tell.
+ */
+export function placeSuppression(o: { languageId: string; lines: readonly string[]; at: number; marker: string; reason: string; eol: "\n" | "\r\n" }): PlaceResult {
+  const style = commentStyleOf(o.languageId);
+  const states = style && lineStates(o.languageId, o.lines);
+  if (!style || !states) return { ok: false, message: `the extension does not write comments in this kind of file, ${NOTHING}` };
+  if (o.at < 0 || o.at >= o.lines.length) return { ok: false, message: "the finding's line is past the end of the file as it is now, so nothing was added. Save the file to check it again." };
+  const line = o.lines[o.at]!;
+  const already = { ok: false as const, already: true as const, message: "this line already says the finding is not a problem here. Save the file to check it again." };
+  if (hasMarker(line, o.marker)) return already;
+  const state = states.start[o.at];
+  if (state === "string") return { ok: false, message: `the finding's line is inside a string (a template literal, a multi-line string, a heredoc or a YAML block), where a comment would become part of the text, ${NOTHING}` };
+  if ((state !== "code" && state !== "jsx_children") || (o.at > 0 && states.continued[o.at - 1])) return { ok: false, message: `the extension cannot tell safely where a comment may go on this line, ${NOTHING}` };
+  const form = state === "jsx_children" ? JSX_COMMENT : style;
+  const nosem = o.marker.startsWith("nosemgrep:");
+  const id = o.marker.replace(/^nosemgrep:\s*|^trivy:ignore:/, "");
+  const reason = cleanReason(o.reason, form);
+  if (!reason) return { ok: false, message: "write why this is not a problem here." };
+  // The whole-line comments directly above, nearest first.
+  const above: string[] = [];
+  // Between a JSX element's tags only `{/* */}` is a comment; a `//` there is text.
+  const isComment = (n: number) => (states.start[n] === "code" ? COMMENT_LINE : states.start[n] === "jsx_children" ? /^\s*\{\s*\/\*/ : null)?.test(o.lines[n]!) === true;
+  for (let n = o.at - 1; n >= 0 && isComment(n); n--) above.push(o.lines[n]!);
+  const nearest = above[0];
+  if (nearest !== undefined && nosem) {
+    const ids = nosemIds(nearest);
+    if (ids && (ids.length === 0 || ids.includes(id))) return already;
+    if (ids) {
+      const text = combined(nearest, id, cleanReason(o.reason, /\*\/\}?\s*$/.test(nearest) ? JSX_COMMENT : style));
+      return { ok: true, edit: { line: o.at - 1, replace: true, text, how: "combined" } };
+    }
+  }
+  if (nearest !== undefined && !nosem && TRIVY.test(nearest)) {
+    for (const t of above) { if (!TRIVY.test(t)) break; if (hasMarker(t, o.marker)) return already; }
+  } else if (nearest !== undefined && DIRECTIVE.test(nearest)) {
+    const next = states.start[o.at + 1];
+    if (!nosem || form !== style || style.close || states.end[o.at] !== "code" || !line.trim() || next === "unknown") {
+      return { ok: false, message: `the line above holds another tool's directive, which a comment between would push off its line, ${NOTHING}` };
+    }
+    return { ok: true, edit: { line: o.at, replace: true, text: `${line.trimEnd()} ${style.open} ${o.marker} -- ${reason}`, how: "inline" } };
+  }
+  const insert = suppressionInsert({ style: form, marker: o.marker, reason: o.reason, lineText: line, eol: o.eol });
+  return insert.ok ? { ok: true, edit: { line: o.at, replace: false, text: insert.text, how: "above" } } : { ok: false, message: insert.message };
+}

@@ -10,7 +10,7 @@ pre-release, one with an even minor number as a release.
 - The side panel lists the older findings of the file you have open apart, and says how many older findings it hides.
 - Will my PR pass?: a status bar item and the top of the side panel say pass, blocked or not checked, with your pipeline's gate rule from Valystrum, judging every finding of every changed file as the pipeline does. It appears only when your Valystrum offers the gate read.
 - Pass is said only when every changed file the editor can check was checked as it is now, and always with its limit: the pipeline also reads the whole diff for secrets and files the editor does not check.
-- Not a problem here: a quick fix and a side panel action that write a suppression comment with your reason above the line, in the file's own comment form, and then ask, with a plain No, whether to also ask an assessor to close the finding.
+- Not a problem here: a quick fix and a side panel action that write a suppression comment with your reason above the line, in the file's own comment form (`{/* */}` between JSX tags), next to a `nosemgrep` or another tool's directive already there without pushing it off, and never inside a string, template literal or YAML block; then they ask, with a plain No, whether to also ask an assessor to close the finding.
 - Fix with my assistant: a button on the How to fix panel, a quick fix and a command that hand the finding, the advice and a few lines around it to your chat assistant, or copy the prompt.
 - Scan changed files also takes the files your branch changed against the default branch, and skips a file already checked as it is now.
 - A request to close a finding that was sent, a copied prompt and an added comment are confirmed in the status bar, not in a pop-up.
