@@ -96,6 +96,12 @@ describe("the session", () => {
     assert.deepEqual(await restarting.sm.token(), { ok: false, reason: "unreachable" });
     assert.ok(restarting.stored, "one 502 while the platform restarts does not sign the person out");
     assert.deepEqual(restarting.events, []);
+    for (const [status, body] of [[403, "<html>Request blocked</html>"], [404, "<html>Not found</html>"], [408, ""], [400, { error: "invalid_request" }], [400, { error: "invalid_target" }], [403, { error: "invalid_grant" }], [200, "{}"]] as const) {
+      const t = make(session({ accessExpiresAt: 0 }), () => reply(status, body));
+      assert.deepEqual(await t.sm.token(), { ok: false, reason: "unreachable" }, `${status} ${JSON.stringify(body)}`);
+      assert.ok(t.stored, `${status} ${JSON.stringify(body)} keeps the session`);
+      assert.deepEqual(t.events, []);
+    }
     const busy = make(session({ accessExpiresAt: 0 }), () => reply(429, {}, { "retry-after": "12" }));
     assert.deepEqual(await busy.sm.token(), { ok: false, reason: "rate_limited", retryAfterSec: 12 });
     assert.ok(busy.stored);

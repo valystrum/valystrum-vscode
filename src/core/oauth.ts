@@ -106,8 +106,12 @@ function oauthError(status: number, json: unknown, retryAfterSec: number): OAuth
   // A 5xx (a restart, a proxy in between) says nothing about the grant: it is a server that cannot be reached now.
   if (status >= 500) return { kind: "unreachable", reason: "network" };
   const error = field(json, "error") ?? "";
-  if (error === "invalid_grant") return { kind: "invalid_grant" };
-  if (error === "invalid_client") return { kind: "invalid_client" };
+  // The grant or the registration is gone only when the endpoint itself says so: an OAuth error (RFC 6749 section 5.2,
+  // 400 or 401). Valystrum's /api/oauth/token answers invalid_grant for an ended, reused or expired grant and
+  // invalid_client for an unknown registration; a firewall's page or another status says neither.
+  const said = status === 400 || status === 401;
+  if (said && error === "invalid_grant") return { kind: "invalid_grant" };
+  if (said && error === "invalid_client") return { kind: "invalid_client" };
   return { kind: "refused", error: error || `http_${status}`, description: field(json, "error_description") };
 }
 

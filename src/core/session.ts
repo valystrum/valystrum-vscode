@@ -139,8 +139,11 @@ export class SessionManager {
   }
 
   private async failed(f: OAuthFailure, used: StoredSession): Promise<TokenAnswer> {
-    if (f.kind === "unreachable" || f.kind === "bad_answer") return { ok: false, reason: "unreachable" };
     if (f.kind === "rate_limited") return { ok: false, reason: "rate_limited", retryAfterSec: f.retryAfterSec };
+    // Only the server's clear answer that the grant or the registration is gone ends the session. Anything else (no
+    // answer, a 5xx, a firewall's 403 or 404 page, a 408, an invalid_request) says nothing about the grant: it cannot be
+    // renewed now, the session is kept, and the next request tries again.
+    if (f.kind !== "invalid_grant" && f.kind !== "invalid_client") return { ok: false, reason: "unreachable" };
     // The grant has ended (signed out elsewhere, 90 days, seat gone) or the registration is unknown to the server.
     // Unless a window on another process rotated it in the meantime: then theirs is the live one.
     const now = await this.deps.store.read();

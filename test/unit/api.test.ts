@@ -67,8 +67,11 @@ describe("a request", () => {
 });
 
 describe("what goes wrong, in a sentence a person can read", () => {
-  const cases: Array<[string, () => ReturnType<typeof reply>, string, RegExp]> = [
-    ["401 invalid_token", () => refusal(401, "invalid_token", "Sign in to Valystrum again from your editor."), "signed_out", /Sign in/],
+  const cases: Array<[string, (req: { url: string }) => ReturnType<typeof reply>, string, RegExp]> = [
+    // The access token is refused, and the renewal is refused as the token endpoint does when the grant has ended.
+    ["401 invalid_token", (req) => (req.url.endsWith("/api/oauth/token") ? reply(400, { error: "invalid_grant" }) : refusal(401, "invalid_token", "Sign in to Valystrum again from your editor.")), "signed_out", /Sign in/],
+    // The renewal meets a firewall's page instead: that says nothing about the grant, so the person is not signed out.
+    ["401 invalid_token, and a renewal that gets no OAuth answer", (req) => (req.url.endsWith("/api/oauth/token") ? reply(403, "<html>Blocked</html>") : refusal(401, "invalid_token", "Sign in to Valystrum again from your editor.")), "offline", /./],
     ["403 switched_off", () => refusal(403, "switched_off", "The editor extension is switched off for Acme. An owner can switch it on."), "refused", /switched off/],
     ["403 not_on_plan", () => refusal(403, "not_on_plan", "Your plan does not include the Dev pipeline."), "refused", /plan/],
     ["403 second_factor_required", () => refusal(403, "second_factor_required", "Your account has no second factor."), "refused", /second factor/],
