@@ -49,7 +49,7 @@ function dependencyLines(lines: string[]): Array<{ line: number; section: string
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i]!;
     const open = /"(dependencies|devDependencies|optionalDependencies|peerDependencies)"\s*:\s*\{/.exec(t);
-    if (open) { section = /\}\s*,?\s*$/.test(t) ? "" : open[1]!; continue; }
+    if (open) { section = /\}\s*,?$/.test(t.trimEnd()) ? "" : open[1]!; continue; }
     if (!section) continue;
     if (/^\s*\}/.test(t)) { section = ""; continue; }
     const m = /^\s*"([^"]+)"\s*:\s*"([^"]+)"/.exec(t);
@@ -81,7 +81,7 @@ type Lock = { packages?: Record<string, { version?: unknown }>; dependencies?: R
 export function lockedRanges(text: string, lockText: string): PackageRef[] {
   let lock: Lock;
   try { lock = JSON.parse(lockText) as Lock; } catch { return []; }
-  const lines = text.split(/\r?\n/);
+  const lines = linesOf(text);
   const out: PackageRef[] = [];
   for (const d of dependencyLines(lines)) {
     if (d.section === "peerDependencies" || !/^[\^~]\d+\.\d+\.\d+$/.test(d.value)) continue;
@@ -126,7 +126,11 @@ const pnpmLock: Parser = (lines) => {
     const t = lines[i]!;
     if (/^\S/.test(t)) { section = /^(packages|snapshots):/.test(t); continue; }
     if (!section) continue;
-    const m = /^ {2}'?\/?((?:@[^/@\s']+\/)?[^@\s'/]+)[@/](\d[^():'\s_]*)[^:]*'?:\s*$/.exec(t);
+    // A key of its own line, `  name@version...:`, with no other colon. The line's end is checked first, so no pattern
+    // has to try every split of a long line.
+    const key = t.trimEnd();
+    if (!/^ {2}\S/.test(t) || !key.endsWith(":") || key.indexOf(":") !== key.length - 1) continue;
+    const m = /^'?\/?((?:@[^/@\s']+\/)?[^@\s'/]+)[@/](\d[^():'\s_]*)/.exec(key.slice(2));
     if (m) out.push(at(i, t, m[1]!, "npm", m[1]!, m[2]!));
   }
   return out;
@@ -185,7 +189,7 @@ const gemfileLock: Parser = (lines) => {
 };
 
 const composerLock: Parser = (lines) =>
-  jsonBlocks(lines, "Packagist", /^\s*"name"\s*:\s*"([^"]+\/[^"]+)"/, (k) => k, /^\s*"version"\s*:\s*"v?(\d[^"]*)"/);
+  jsonBlocks(lines, "Packagist", /^\s*"name"\s*:\s*"([^"]+)"/, (k) => (k.includes("/") ? k : null), /^\s*"version"\s*:\s*"v?(\d[^"]*)"/);
 
 const pomXml: Parser = (lines) => {
   const out: PackageRef[] = [];
@@ -209,8 +213,17 @@ const pomXml: Parser = (lines) => {
 const csproj: Parser = (lines) => {
   const out: PackageRef[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const m = /<PackageReference\s+[^>]*Include="([^"]+)"[^>]*Version="(\d[^"$]*)"/.exec(lines[i]!);
-    if (m) out.push(at(i, lines[i]!, m[1]!, "NuGet", m[1]!, m[2]!));
+    // Each `<PackageReference ...>` tag is cut out first and read on its own, so no pattern runs across a long line.
+    const line = lines[i]!;
+    for (let from = line.indexOf("<PackageReference"); from >= 0;) {
+      const end = line.indexOf(">", from);
+      if (end < 0) break;
+      const tag = line.slice(from, end);
+      const name = /\sInclude="([^"]+)"/.exec(tag)?.[1];
+      const version = /\sVersion="(\d[^"$]*)"/.exec(tag)?.[1];
+      if (name && version) { out.push(at(i, line, name, "NuGet", name, version)); break; }
+      from = line.indexOf("<PackageReference", end);
+    }
   }
   return out;
 };
@@ -238,10 +251,14 @@ export const isManifest = (relPath: string) => parserFor(relPath) !== null;
 /** At most this many packages of one file are checked: 4 requests of 500, inside the person's 10 checks a minute. */
 export const PACKAGES_PER_FILE_MAX = 2000;
 
+/** No manifest has a line this long: one that is, is left out (the parsers stay linear; this bounds them on top). */
+const MAX_LINE_CHARS = 2_000;
+const linesOf = (text: string) => text.split(/\r?\n/).map((l) => (l.length > MAX_LINE_CHARS ? "" : l));
+
 export function readPackages(relPath: string, text: string): PackageRef[] {
   const parser = parserFor(relPath);
   if (!parser) return [];
-  return parser(text.split(/\r?\n/));
+  return parser(linesOf(text));
 }
 
 /** Distinct (ecosystem, name, version) triples, for the request: a package that appears in a hundred places is asked once. */

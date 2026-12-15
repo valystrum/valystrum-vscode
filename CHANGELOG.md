@@ -9,6 +9,7 @@ pre-release, one with an even minor number as a release.
 - A saved file is sent only when the editor's git says it does not ignore it. When the editor's git has not opened the repository (a subfolder is open, or git is missing or switched off), nothing is sent and the side panel says why, with a click to open the parent repository. Before, such a file was sent even when git ignores it.
 - Every notification is plain text: a sentence from the server can no longer carry a link that runs an editor command.
 - A git remote in the `helper::address` form (`hg::`, `gcrypt::`), with a scheme written with one slash, or with a user or a whole address in its path, is never sent; a query is cut off an scp address. Before, such an address could be sent with its password.
+- One very long line in a `package.json`, `.csproj`, `pnpm-lock.yaml` or `composer.lock`, or in `.git/config`, no longer freezes the editor's extensions: the readers take time in proportion to the file, and a manifest line over 2,000 characters is left out. A `.csproj` tag is read whatever the order of `Include` and `Version`.
 
 ## 0.1.1 (2026-12-15)
 

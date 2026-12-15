@@ -99,3 +99,37 @@ describe("the request", () => {
     assert.equal(packageKey({ ecosystem: "npm", name: "Lodash", version: "v4.17.20" }), packageKey({ ecosystem: "npm", name: "lodash", version: "4.17.20" }));
   });
 });
+
+describe("a hostile manifest", () => {
+  // Lines that made the old patterns try every split of a line: the time grew with its square (a csproj with its cube).
+  const fill = (unit: string, chars: number) => unit.repeat(Math.ceil(chars / unit.length)).slice(0, chars);
+  const kinds: Array<[string, string, (chars: number) => string]> = [
+    ["package.json", "{", (n) => `"dependencies": {}${" ".repeat(n - 19)}x`],
+    ["App.csproj", "<Project>", (n) => fill('<PackageReference Include="a" ', n)],
+    ["pnpm-lock.yaml", "packages:", (n) => `  a@1${"1".repeat(n - 5)}`],
+    ["composer.lock", "{", (n) => `"name": "${"/".repeat(n - 9)}`],
+    ["yarn.lock", "", (n) => `a@${"@".repeat(n - 3)}:`],
+    ["package-lock.json", '{\n"lockfileVersion": 1,', (n) => `    "@${"a".repeat(n - 6)}"`],
+    ["requirements.txt", "", (n) => `a[${"[".repeat(n - 2)}`],
+    ["go.mod", "require (", (n) => fill("a ", n)],
+    ["Gemfile.lock", "GEM\n  specs:", (n) => `    a (1${"-".repeat(n - 7)}`],
+    ["pom.xml", "<dependency>", (n) => fill("<groupId>", n)],
+    ["Cargo.lock", "[[package]]", (n) => `name = "${"\\".repeat(n - 8)}`],
+  ];
+  const within = (ms: number, fn: () => unknown) => { const t = performance.now(); fn(); return performance.now() - t <= ms; };
+  for (const [file, head, line] of kinds) {
+    it(`${file}: one line of 200,000 characters, and 2 MB of 2,000-character lines, are read in moments`, () => {
+      assert.ok(within(100, () => readPackages(file, `${head}\n${line(200_000)}\n`)), "one long line");
+      assert.ok(within(100, () => readPackages(file, `${head}\n${Array.from({ length: 1000 }, () => line(2_000)).join("\n")}\n`)), "2 MB of long lines");
+    });
+  }
+  it("the git config: one long line is read in moments", async () => {
+    const { parseGitConfig } = await import("../../src/core/repo.ts");
+    assert.ok(within(100, () => parseGitConfig(`[remote "origin"]\n\turl = a${" ".repeat(200_000)}b\n`)));
+    assert.equal(parseGitConfig('[remote "origin"]\n\turl = "https://github.com/a/b.git"   # a comment\n')["origin"], "https://github.com/a/b.git", "a comment is still cut off");
+  });
+  it("still reads an ordinary line next to a long one, and a csproj tag whose attributes are in another order", () => {
+    assert.deepEqual(read("App.csproj", `<Project>\n${"x".repeat(5_000)}\n<PackageReference Version="1.2.3" Include="A" />\n</Project>`), ["NuGet:A@1.2.3#2"]);
+    assert.deepEqual(read("composer.lock", '{\n"packages": [\n  {\n    "name": "noslash",\n    "version": "1.0.0"\n  }\n]\n}'), [], "a Packagist name has a vendor");
+  });
+});

@@ -137,7 +137,9 @@ export function parseGitConfig(text: string): GitRemotes {
     const kv = /^([A-Za-z][A-Za-z0-9-]*)\s*=\s*(.*)$/.exec(line);
     if (!kv) continue;
     const key = kv[1]!.toLowerCase();
-    const value = kv[2]!.replace(/\s+#.*$/, "").replace(/^"(.*)"$/, "$1").trim();
+    // A comment starts at a # after a space; found by a plain search, not a pattern that backtracks over long runs of spaces.
+    const hash = kv[2]!.search(/\s#/);
+    const value = (hash < 0 ? kv[2]! : kv[2]!.slice(0, hash)).trimEnd().replace(/^"(.*)"$/, "$1").trim();
     if (section.kind === "remote" && key === "url" && !(section.name in remotes)) remotes[section.name] = value;
     if (section.kind === "url" && key === "insteadof") rewrites.push({ from: value, to: section.name });
   }
