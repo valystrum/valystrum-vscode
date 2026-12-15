@@ -1,5 +1,8 @@
 // Runs the extension-host tests in a real VS Code (@vscode/test-electron) against a local stub of Valystrum's /api/ide
 // door and OAuth endpoints. Two runs: a trusted workspace (the whole suite) and an untrusted one (nothing may start).
+// Both extensions are loaded, the main one and the sign-in part (sign-in/), in one local window: test-electron starts no
+// remote window, so the split between the person's machine and a remote one is checked by hand
+// (docs/remote-windows-checklist.md).
 //   VSCODE_TEST_VERSION   "stable" (default), "insiders" or a version such as "1.101.0" (the oldest supported)
 //   VSCODE_EXECUTABLE_PATH  use an installed editor instead of downloading one
 import { execFileSync, spawn } from "node:child_process";
@@ -55,12 +58,13 @@ async function run(name, entry, { trusted }) {
   const launchArgs = [dir, "--disable-extensions", "--user-data-dir", ud, "--extensions-dir", join(work, "ext"), "--skip-welcome", "--skip-release-notes", "--disable-gpu"];
   const extensionTestsEnv = { VALYSTRUM_STUB_URL: stub.url, VALYSTRUM_FIXTURE: dir };
   const exe = process.env.VSCODE_EXECUTABLE_PATH || (await downloadAndUnzipVSCode(version));
+  const extensions = [root, join(root, "sign-in")];
   if (trusted) {
-    await runTests({ vscodeExecutablePath: exe, version, extensionDevelopmentPath: root, extensionTestsPath: join(root, "dist-test", entry), extensionTestsEnv, launchArgs: [...launchArgs, "--disable-workspace-trust"] });
+    await runTests({ vscodeExecutablePath: exe, version, extensionDevelopmentPath: extensions, extensionTestsPath: join(root, "dist-test", entry), extensionTestsEnv, launchArgs: [...launchArgs, "--disable-workspace-trust"] });
     return;
   }
   // runTests always adds --disable-workspace-trust, so a restricted workspace needs the editor started directly.
-  const args = ["--no-sandbox", "--disable-gpu-sandbox", "--disable-updates", "--no-cached-data", `--extensionTestsPath=${join(root, "dist-test", entry)}`, `--extensionDevelopmentPath=${root}`, ...launchArgs];
+  const args = ["--no-sandbox", "--disable-gpu-sandbox", "--disable-updates", "--no-cached-data", `--extensionTestsPath=${join(root, "dist-test", entry)}`, ...extensions.map((e) => `--extensionDevelopmentPath=${e}`), ...launchArgs];
   const code = await new Promise((resolve, reject) => {
     const child = spawn(exe, args, { env: { ...process.env, ...extensionTestsEnv }, stdio: "inherit" });
     child.on("error", reject);

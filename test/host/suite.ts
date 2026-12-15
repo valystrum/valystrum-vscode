@@ -18,13 +18,23 @@ type TestApi = {
   recommendation(): string | null;
   ageSession(): void;
   organisation(): { id: string; slug: string; name: string } | null;
-  session(): Promise<{ tokens: { accessToken: string; refreshToken: string }; baseUrl: string } | null>;
+  ownSession(): Promise<string | undefined>;
+  useSignInPart(p: { session(baseUrl: string): Promise<{ id: string; accessToken: string } | undefined>; allow(baseUrl: string): Promise<{ id: string; accessToken: string } | undefined> }): void;
   mcpAvailable(): boolean;
   mcpEnabled(): boolean;
   stateDump(): string;
   folders(): Array<{ repo: { state: { kind: string }; name: string | null; all(min: string, quiet: boolean): Found[] }; requests: { requests: Array<{ id: string; state: string; findingId: string; decisions: unknown[] }> }; inventory: { loaded: boolean; truncated: boolean; items: Array<{ kind: string; name: string }> }; crypto: { items: unknown[]; loaded: boolean } }>;
 };
 let api: TestApi;
+/** The sign-in part's test hooks: it runs in the same (local) extension host here. */
+type SignInApi = {
+  setOpenExternal(fn: (uri: vscode.Uri) => Thenable<boolean>): void;
+  session(): Promise<{ tokens: { accessToken: string; refreshToken: string }; baseUrl: string } | null>;
+  handOut(scopes?: string[]): Promise<Array<{ id: string; accessToken: string; account: { label: string }; scopes: string[] }>>;
+  lockDir(): string;
+  stateDump(): string;
+};
+let signin: SignInApi;
 
 // The stub logs request bodies of several shapes: tests read the fields they expect.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -40,8 +50,20 @@ test("the extension activates in a trusted workspace and registers its commands"
   const ext = vscode.extensions.getExtension("valystrum.valystrum")!;
   assert.ok(ext, "extension found");
   api = (await ext.activate() as { test(): TestApi }).test();
+  const part = vscode.extensions.getExtension("valystrum.valystrum-sign-in")!;
+  assert.ok(part, "the sign-in part is installed with it");
+  assert.deepEqual(part.packageJSON.extensionKind, ["ui"], "the sign-in part runs on the person's own machine");
+  assert.deepEqual(ext.packageJSON.extensionDependencies, ["valystrum.valystrum-sign-in"]);
+  signin = (await part.activate() as { test(): SignInApi }).test();
+  // The editor asks the person, in a dialog, before the main extension may use the sign-in part's session, and keeps
+  // the answer; a test run refuses every dialog and keeps the editor's storage in memory, so it cannot be answered or
+  // seeded. The main extension here takes the same hand-out the editor passes on (the provider's getSessions) directly;
+  // the test "only the sign-in part keeps the session" shows the editor itself refuses it before consent, and the
+  // dialog is on the manual checklist (docs/remote-windows-checklist.md).
+  const handed = async (baseUrl: string) => (await signin.handOut([baseUrl]))[0];
+  api.useSignInPart({ session: handed, allow: handed });
   const cmds = await vscode.commands.getCommands(true);
-  for (const c of ["signIn", "signOut", "chooseOrganisation", "scanFile", "scanChanged", "refresh", "addMcpServer", "openHelp"]) assert.ok(cmds.includes(`valystrum.${c}`), c);
+  for (const c of ["signIn", "signOut", "chooseOrganisation", "scanFile", "scanChanged", "refresh", "addMcpServer", "openHelp", "signin.signIn", "signin.signOut", "signin.renew"]) assert.ok(cmds.includes(`valystrum.${c}`), c);
 });
 
 test("signed out, nothing is read or sent", async () => {
@@ -53,21 +75,21 @@ test("signed out, nothing is read or sent", async () => {
 
 test("a refused consent connects nothing", async () => {
   await control("config", { consent: "deny" });
-  api.setOpenExternal(async (uri) => { void fetch(uri.toString(true)); return true; });
+  signin.setOpenExternal(async (uri) => { void fetch(uri.toString(true)); return true; });
   const done = vscode.commands.executeCommand("valystrum.signIn");
   await waitFor("the consent request", async () => (await calls("/oauth/authorize")).length > 0);
   await new Promise((r) => setTimeout(r, 300));
   // the sign-in ends on its own once the browser's answer reaches the loopback
   await Promise.race([done, new Promise((r) => setTimeout(r, 3000))]);
   assert.equal(api.controller.signedIn, false);
-  assert.equal(await api.session(), null);
+  assert.equal(await signin.session(), null);
   await control("config", { consent: "allow" });
 });
 
 test("sign-in uses a real loopback redirect and PKCE, and keeps the tokens in secret storage only", async () => {
   await control("config", { packages: { vulnerable: [{ ecosystem: "npm", name: "lodash", version: "4.17.20", advisories: [{ id: "CVE-2021-23337", severity: "high", fixedVersion: "4.17.21", summary: "x", kev: true, epss: 0.123 }] }], unanswered: [] } });
   let seen: URL | undefined;
-  api.setOpenExternal(async (uri) => {
+  signin.setOpenExternal(async (uri) => {
     seen = new URL(uri.toString(true));
     // the person decides "Allow" on the consent page: the stub answers with a redirect to the loopback receiver
     const res = await fetch(uri.toString(true));
@@ -92,11 +114,26 @@ test("sign-in uses a real loopback redirect and PKCE, and keeps the tokens in se
   const token = l.find((x) => x.path === "/api/oauth/token")!;
   assert.deepEqual(token.body, { grant_type: "authorization_code", resource: `${STUB}/api/ide`, has_verifier: true });
 
-  const s = await api.session();
+  const s = await signin.session();
   assert.match(s!.tokens.accessToken, /^vsi_/);
   assert.match(s!.tokens.refreshToken, /^vsir_/);
-  assert.ok(!api.stateDump().includes("vsi_") && !api.stateDump().includes("vsir_"), "no token in the editor's plain storage");
+  for (const dump of [api.stateDump(), signin.stateDump()]) assert.ok(!dump.includes("vsi_") && !dump.includes("vsir_"), "no token in the editor's plain storage");
   assert.ok(!JSON.stringify(vscode.workspace.getConfiguration("valystrum")).includes("vsi_"));
+});
+
+test("only the sign-in part keeps the session; the main extension gets the access token alone, through the editor", async () => {
+  assert.equal(await api.ownSession(), undefined, "nothing in the main extension's own secret storage");
+  const handed = await signin.handOut([STUB]);
+  assert.equal(handed.length, 1);
+  assert.equal(handed[0]!.accessToken, (await signin.session())!.tokens.accessToken);
+  assert.ok(!JSON.stringify(handed).includes("vsir_"), "the handed session has no refresh token");
+  assert.deepEqual(await signin.handOut(["https://elsewhere.test"]), [], "no session for an address the settings do not name");
+  const token = (await calls("/api/ide/findings")).at(-1)!;
+  assert.equal(token.bearer, true);
+  assert.match(signin.lockDir(), /valystrum\.valystrum-sign-in/i, "the renewal lock is in the sign-in part's storage on this machine");
+  // Through the editor, an extension the person has not allowed gets nothing silently, and asking shows the consent dialog.
+  assert.equal(await vscode.authentication.getSession("valystrum", [STUB], { silent: true }), undefined);
+  await assert.rejects(Promise.resolve(vscode.authentication.getSession("valystrum", [STUB], { createIfNone: true })), /wants to sign in using Valystrum/);
 });
 
 test("the registration is under a neutral name (the platform refuses its own brand), and the loopback returns for both loopback names", async () => {
@@ -530,7 +567,8 @@ test("a remote with a password or token in its address is never sent, and the fo
 test("signing out ends the grant on the server and forgets everything", async () => {
   await vscode.commands.executeCommand("valystrum.signOut");
   await waitFor("being signed out", () => !api.controller.signedIn);
-  assert.equal(await api.session(), null);
+  assert.equal(await signin.session(), null);
+  assert.deepEqual(await signin.handOut([STUB]), []);
   const grants = (await control("grants")) as Array<{ revoked: boolean }>;
   assert.ok(grants.every((g) => g.revoked), "revoked on the server");
   await waitFor("diagnostics cleared", () => diags("src/b.ts").length === 0 && diags("package.json", "Valystrum packages").length === 0);

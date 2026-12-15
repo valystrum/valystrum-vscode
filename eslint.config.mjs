@@ -9,7 +9,7 @@ const noShell = { paths: [
 ] };
 
 export default tseslint.config(
-  { ignores: ["dist/**", "dist-test/**", "dist-vsix/**", ".vscode-test/**", "node_modules/**", "scripts/*.mjs"] },
+  { ignores: ["dist/**", "sign-in/dist/**", "dist-test/**", "dist-vsix/**", ".vscode-test/**", "node_modules/**", "scripts/*.mjs"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
