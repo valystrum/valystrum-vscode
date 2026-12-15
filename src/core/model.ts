@@ -102,7 +102,8 @@ export const isQuiet = (f: Finding) => f.suppressed || (f.register !== null && Q
  * first; one more copy than CI knows comes back as new. Without both texts nothing is matched. This is the re-anchoring
  * of plan section 4, item 3.
  *
- * `file.text` is the text that was checked; `earlier(f)` is the text of a CI finding's line in the commit CI scanned.
+ * `file.text` is the text that was checked; `earlier(f)` is the text of a CI finding's line in the commit CI scanned, or
+ * (repo-controller.ts) where the editor has kept it since it was read, while that line was not edited.
  */
 export function previewFindings(file: { path: string; findings: IdePreviewFinding[]; text?: string }, at: number, cached: boolean, ci: Finding[], ciCommit: string | null, earlier: (f: Finding) => string | undefined = () => undefined): Finding[] {
   const free = ci.filter((f) => f.file === file.path);

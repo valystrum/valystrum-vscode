@@ -214,7 +214,11 @@ export class RepoController {
       if (!isRepositoryPath(f.path)) { this.leftOutPreviews.set(f.path, f.findings.length); continue; }
       this.unreadFiles.delete(f.path);
       const lines = earlier.get(f.path);
-      const findings = previewFindings({ path: f.path, findings: f.findings, text: f.content }, at, f.cached, this.ci, ciCommit, (c) => lines?.[(scanned.get(c.key) ?? 0) - 1]);
+      // Without the commit (a pull request's merge commit is never local): the line where the editor has kept the finding
+      // since it was read, only while that line was not edited.
+      const now = lines ? null : f.content?.split(/\r?\n/);
+      const text = (c: Finding) => (lines ? lines[(scanned.get(c.key) ?? 0) - 1] : c.moved ? undefined : now?.[c.line - 1]);
+      const findings = previewFindings({ path: f.path, findings: f.findings, text: f.content }, at, f.cached, this.ci, ciCommit, text);
       this.previews.set(f.path, { at, findings });
     }
     this.d.onChange();

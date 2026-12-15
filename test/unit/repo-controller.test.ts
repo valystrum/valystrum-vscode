@@ -256,11 +256,15 @@ describe("matching a saved file's findings to CI's by the line's text", () => {
     await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(y);", findings: [pf(4)] }]);
     assert.equal(r.c.all().length, 1, "the changed line comes back as new");
   });
-  it("matches nothing when git cannot read the commit", async () => {
+  it("without the commit, takes the line where the editor kept the finding, only while that line was not edited", async () => {
     const r = rig(() => okR(data([accepted])), null, { earlierText: async () => null });
     await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
-    await r.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\ndanger(x);", findings: [pf(3)] }]);
-    assert.equal(r.c.all().length, 1);
+    r.c.applyEdit("a.ts", { startLine: 1, startChar: 0, endLine: 1, endChar: 0, text: "x\n" });
+    await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(x);", findings: [pf(4)] }]);
+    assert.equal(r.c.all().length, 0, "moved down by an edit above it: still accepted");
+    r.c.applyEdit("a.ts", { startLine: 4, startChar: 7, endLine: 4, endChar: 8, text: "y" });
+    await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(y);", findings: [pf(4)] }]);
+    assert.equal(r.c.all().length, 1, "its own line edited: new");
   });
   it("applies previews in the order they came, and drops one that waited past a change of repository", async () => {
     let release!: () => void;
