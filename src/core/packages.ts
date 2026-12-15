@@ -192,22 +192,27 @@ const gemfileLock: Parser = (lines) => {
 const composerLock: Parser = (lines) =>
   jsonBlocks(lines, "Packagist", /^\s*"name"\s*:\s*"([^"]+)"/, (k) => (k.includes("/") ? k : null), /^\s*"version"\s*:\s*"v?(\d[^"]*)"/);
 
+/** One pass over the lines: each line is read once, however many `<dependency>` lines there are. */
 const pomXml: Parser = (lines) => {
   const out: PackageRef[] = [];
+  let dep: { start: number; g: string; a: string; v: string; aLine: number; excluded: boolean } | null = null;
+  const done = () => { if (dep && dep.g && dep.a && dep.v) out.push(at(dep.aLine, lines[dep.aLine]!, dep.a, "Maven", `${dep.g}:${dep.a}`, dep.v)); dep = null; };
   for (let i = 0; i < lines.length; i++) {
-    if (!/<dependency>/.test(lines[i]!)) continue;
-    let g = "", a = "", v = "", aLine = i, excluded = false;
-    for (let j = i; j < Math.min(lines.length, i + 80) && !/<\/dependency>/.test(lines[j]!); j++) {
-      // What a dependency excludes names other artifacts, never this one.
-      if (/<exclusions>/.test(lines[j]!)) excluded = true;
-      if (excluded) { excluded = !/<\/exclusions>/.test(lines[j]!); continue; }
-      g = /<groupId>([^<$]+)<\/groupId>/.exec(lines[j]!)?.[1] ?? g;
-      const am = /<artifactId>([^<$]+)<\/artifactId>/.exec(lines[j]!);
-      if (am) { a = am[1]!; aLine = j; }
-      v = /<version>(\d[^<$]*)<\/version>/.exec(lines[j]!)?.[1] ?? v;
-    }
-    if (g && a && v) out.push(at(aLine, lines[aLine]!, a, "Maven", `${g}:${a}`, v));
+    const l = lines[i]!;
+    if (/<dependency>/.test(l)) { done(); dep = { start: i, g: "", a: "", v: "", aLine: i, excluded: false }; }
+    if (!dep) continue;
+    // A dependency is read over at most 80 lines, as a well-formed one always is.
+    if (i - dep.start >= 80) { done(); continue; }
+    if (/<\/dependency>/.test(l)) { done(); continue; }
+    // What a dependency excludes names other artifacts, never this one.
+    if (/<exclusions>/.test(l)) dep.excluded = true;
+    if (dep.excluded) { dep.excluded = !/<\/exclusions>/.test(l); continue; }
+    dep.g = /<groupId>([^<$]+)<\/groupId>/.exec(l)?.[1] ?? dep.g;
+    const am = /<artifactId>([^<$]+)<\/artifactId>/.exec(l);
+    if (am) { dep.a = am[1]!; dep.aLine = i; }
+    dep.v = /<version>(\d[^<$]*)<\/version>/.exec(l)?.[1] ?? dep.v;
   }
+  done();
   return out;
 };
 

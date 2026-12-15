@@ -124,7 +124,7 @@ describe("a hostile manifest", () => {
     ["requirements.txt", "", (n) => `a[${"[".repeat(n - 2)}`],
     ["go.mod", "require (", (n) => fill("a ", n)],
     ["Gemfile.lock", "GEM\n  specs:", (n) => `    a (1${"-".repeat(n - 7)}`],
-    ["pom.xml", "<dependency>", (n) => fill("<groupId>", n)],
+    ["pom.xml", "<dependency>", (n) => fill("<dependency><groupId>", n)],
     ["Cargo.lock", "[[package]]", (n) => `name = "${"\\".repeat(n - 8)}`],
   ];
   const within = (ms: number, fn: () => unknown) => { const t = performance.now(); fn(); return performance.now() - t <= ms; };
@@ -134,6 +134,23 @@ describe("a hostile manifest", () => {
       assert.ok(within(100, () => readPackages(file, `${head}\n${Array.from({ length: 1000 }, () => line(2_000)).join("\n")}\n`)), "2 MB of long lines");
     });
   }
+  it("pom.xml: many `<dependency>` lines are read in time proportional to the file", () => {
+    const open = Array.from({ length: 300_000 }, () => "<dependency>").join("\n");
+    assert.ok(open.length > 3_000_000);
+    assert.ok(within(1000, () => readPackages("pom.xml", open)), "300,000 unclosed <dependency> lines, 3.9 MB");
+    const dep = (k: number) => `<dependency>\n  <groupId>g${k}</groupId>\n  <artifactId>a${k}</artifactId>\n  <version>1.${k}</version>\n</dependency>`;
+    const many = `<dependencies>\n${Array.from({ length: 30_000 }, (_, k) => dep(k)).join("\n")}\n</dependencies>`;
+    assert.ok(many.length > 2_000_000);
+    let refs: unknown[] = [];
+    assert.ok(within(1000, () => { refs = readPackages("pom.xml", many); }), "30,000 dependencies, 2.5 MB");
+    assert.equal(refs.length, 30_000);
+  });
+  it("pom.xml: a dependency left open ends at the next one or after 80 lines, and keeps its own fields", () => {
+    const pom = "<dependency>\n<groupId>g</groupId>\n<artifactId>a</artifactId>\n<version>1.0</version>\n<dependency>\n<groupId>h</groupId>\n<artifactId>b</artifactId>\n<version>2.0</version>\n</dependency>";
+    assert.deepEqual(read("pom.xml", pom), ["Maven:g:a@1.0#2", "Maven:h:b@2.0#6"]);
+    const far = `<dependency>\n<groupId>g</groupId>\n${"\n".repeat(80)}<artifactId>a</artifactId>\n<version>1.0</version>\n</dependency>`;
+    assert.deepEqual(read("pom.xml", far), []);
+  });
   it("the git config: one long line is read in moments", async () => {
     const { parseGitConfig } = await import("../../src/core/repo.ts");
     assert.ok(within(100, () => parseGitConfig(`[remote "origin"]\n\turl = a${" ".repeat(200_000)}b\n`)));
