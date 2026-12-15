@@ -6,6 +6,9 @@ pre-release, one with an even minor number as a release.
 ## Unreleased
 
 - The extension is on the Visual Studio Marketplace as `valystrum.valystrum`: the README says how to install it from there, and the side panel no longer says it is not published.
+- A saved file is sent only when the editor's git says it does not ignore it. When the editor's git has not opened the repository (a subfolder is open, or git is missing or switched off), nothing is sent and the side panel says why, with a click to open the parent repository. Before, such a file was sent even when git ignores it.
+- Every notification is plain text: a sentence from the server can no longer carry a link that runs an editor command.
+- A git remote in the `helper::address` form (`hg::`, `gcrypt::`), with a scheme written with one slash, or with a user or a whole address in its path, is never sent; a query is cut off an scp address. Before, such an address could be sent with its password.
 
 ## 0.1.1 (2026-12-15)
 

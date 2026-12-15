@@ -28,7 +28,7 @@ Every request also carries the contract version it speaks (`Valystrum-Ide-Contra
 
 Which files go, and when:
 
-- A file you **save**, after a pause of about a second and a half, and only if its language has rules, it is not empty, binary, generated or over 512,000 bytes, git does not ignore it, and it is not in an excluded folder.
+- A file you **save**, after a pause of about a second and a half, and only if its language has rules, it is not empty, binary, generated or over 512,000 bytes, git does not ignore it, and it is not in an excluded folder. When the editor's git has not opened the repository (a subfolder of it is open, or git is missing or switched off), git cannot say whether it ignores the file, so nothing is sent and the side panel says why.
 - **Valystrum: Scan this file** sends the open file as it is in the editor now, saved or not. **Valystrum: Scan changed files** sends the files git says changed, at most 25, five to a request.
 - Package names and versions are read from a manifest or lock file when you open it or save it. For a `^` or `~` range in `package.json`, the installed version of that dependency is read from the `package-lock.json` beside it. The answer is remembered in memory for six hours.
 

@@ -54,6 +54,8 @@ export interface FolderState {
   scanState: ScanState;
   shown: Set<string>;
   lastRead: number;
+  /** The editor's git could not say whether the last saved file is ignored, so it was not sent: the panel says why. */
+  gitUnknown: boolean;
 }
 
 export type Phase = "signed_out" | "ready" | "scanning" | "delayed" | "offline" | "blocked" | "no_repository" | "remote_credentials" | "unknown_repository" | "idle";
@@ -256,7 +258,7 @@ export class Controller implements vscode.Disposable {
       onResults: (files) => repo.applyPreview(files),
       onUnread: (paths) => repo.markUnread(paths),
     });
-    const fstate: FolderState = { folder, git: null, repo, scan, requests, inventory, crypto, scanState: { kind: "idle" }, shown: new Set(), lastRead: 0 };
+    const fstate: FolderState = { folder, git: null, repo, scan, requests, inventory, crypto, scanState: { kind: "idle" }, shown: new Set(), lastRead: 0, gitUnknown: false };
     this.folders.set(key, fstate);
     await this.bind(fstate);
   }
@@ -402,7 +404,7 @@ export class Controller implements vscode.Disposable {
     if (!doc) { void info("Valystrum: open a file to scan it."); return; }
     const hit = this.folderOf(doc.uri);
     if (!hit) { void info("Valystrum: this file is not in a git repository that Valystrum knows."); return; }
-    const reason = await this.skip(doc.uri, hit.rel, () => doc.getText());
+    const reason = await this.skip(hit.f, doc.uri, hit.rel, () => doc.getText());
     if (reason) { void info(`Valystrum does not scan this file: ${reason}`); return; }
     hit.f.scan.enqueueNow([{ path: hit.rel, content: doc.getText() }]);
   }
@@ -427,7 +429,7 @@ export class Controller implements vscode.Disposable {
         if (pre) continue;
         await read();
       } catch { continue; }
-      const reason = await this.skip(p.uri, p.rel, () => text ?? "");
+      const reason = await this.skip(p.f, p.uri, p.rel, () => text ?? "");
       if (!reason) files.push({ f: p.f, path: p.rel, content: text ?? "" });
     }
     if (files.length === 0) { void info("Valystrum: there are no changed files to scan (only JavaScript, TypeScript, Python, Java, Go, C#, Scala, Terraform, YAML and Docker files are checked)."); return; }
@@ -624,7 +626,7 @@ export class Controller implements vscode.Disposable {
     if (!hit || !this.settings.scanOnSave) return;
     this.savedThisSession.set(doc.uri.toString(), doc.uri);
     void (async () => {
-      if (await this.skip(doc.uri, hit.rel, () => doc.getText())) return;
+      if (await this.skip(hit.f, doc.uri, hit.rel, () => doc.getText())) return;
       hit.f.scan.enqueue(hit.rel, doc.getText());
     })();
   }
@@ -640,12 +642,15 @@ export class Controller implements vscode.Disposable {
   }
 
   /** Why this file is not sent, as a sentence, or null. Names and sizes first; the file's text is read only after those pass. */
-  private async skip(uri: vscode.Uri, rel: string, read: () => string): Promise<string | null> {
+  private async skip(f: FolderState, uri: vscode.Uri, rel: string, read: () => string): Promise<string | null> {
     const why = skipReason(rel, this.settings.excludedFolders, read);
     if (why) {
       return ({ secret_name: "it is a secrets file by its name", bad_path: "its path is not inside the repository", excluded_folder: "it is in an excluded folder", not_scannable: "Valystrum has no rules for this kind of file", too_large: `it is over ${LIMITS.fileBytes.toLocaleString("en-GB")} bytes`, binary: "it is not a text file", generated: "it is generated", empty: "it is empty" } as const)[why];
     }
-    if (await isIgnored(uri)) return "git ignores it";
+    const ignored = await isIgnored(uri, f.git?.root ?? f.folder.uri);
+    if (f.gitUnknown !== (ignored === "unknown")) { f.gitUnknown = ignored === "unknown"; this.changed(); }
+    if (ignored === "ignored") return "git ignores it";
+    if (ignored === "unknown") return "the editor's git has not opened this repository, so it cannot say whether git ignores the file";
     return null;
   }
 

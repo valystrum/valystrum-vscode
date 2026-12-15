@@ -118,6 +118,15 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
     if (st.kind === "loading") return [{ t: "info", label: "Reading your findings", icon: "sync" }];
     if (st.kind === "offline") out.push({ t: "info", label: "Offline", description: st.since ? `showing findings read ${since(st.since)}` : "no findings read yet", icon: "cloud-offline", tooltip: st.message });
     if (st.kind === "blocked") out.push({ t: "info", label: "Not available", description: st.failure.message, icon: "warning", tooltip: st.failure.message });
+    if (f.gitUnknown) {
+      // A subfolder of a repository is open: the editor's git opens the parent repository when asked.
+      const subfolder = f.git !== null && f.git.root.path !== f.folder.uri.path;
+      out.push({
+        t: "info", label: "Saved files are not sent", description: "git has not opened this repository", icon: "warning",
+        tooltip: `Valystrum sends a saved file only when git says it does not ignore it, and the editor's git has not opened this repository (a subfolder of it is open, or git is missing or switched off). ${subfolder ? "Click to open the repository." : "Open the repository in Source Control."}`,
+        command: subfolder ? { command: "git.openRepositoriesInParentFolders", title: "Open the repository" } : undefined,
+      });
+    }
     const d = f.repo.data;
     if (d?.scan) {
       out.push({ t: "info", label: d.otherBranch ? `Default branch ${d.scan.branch}, commit ${d.scan.commitSha.slice(0, 7)}` : `${d.scan.branch}, commit ${d.scan.commitSha.slice(0, 7)}`, description: d.otherBranch ? "this branch has no CI scan yet" : "last CI scan", icon: "git-commit" });

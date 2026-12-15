@@ -63,6 +63,23 @@ export function skipReason(relPath: string, excludedFolders: readonly string[], 
   return null;
 }
 
+/** What git says of a file. `unknown` (no repository to ask) is never read as "not ignored": such a file is not sent. */
+export type IgnoreAnswer = "ignored" | "not_ignored" | "unknown";
+
+const samePath = (a: string, b: string) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
+
+/**
+ * Asks the editor's git whether a file is ignored. Only the repository the extension found for the file (`root`) can say:
+ * no repository (git missing or switched off, or a subfolder of a repository is open and its parent was never opened),
+ * one with another top folder (a parent repository that has not read this one's .gitignore), or an error is `unknown`.
+ */
+export async function ignoreAnswer(repo: { root: string; checkIgnore?(paths: string[]): Promise<Set<string>> } | null | undefined, root: string, file: string): Promise<IgnoreAnswer> {
+  try {
+    if (!repo?.checkIgnore || !samePath(repo.root, root)) return "unknown";
+    return (await repo.checkIgnore([file])).size > 0 ? "ignored" : "not_ignored";
+  } catch { return "unknown"; }
+}
+
 /** Splits files into requests of at most five (the server's limit), keeping each request under its byte ceiling. */
 export function batches<T extends { content: string }>(files: readonly T[]): T[][] {
   const out: T[][] = [];

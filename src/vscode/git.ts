@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { ignoreAnswer, type IgnoreAnswer } from "../core/paths.ts";
 import { chooseRemote, parseGitConfig, parseHead } from "../core/repo.ts";
 import type { RepoSource } from "../core/repo-controller.ts";
 
@@ -89,13 +90,12 @@ async function gitApi(): Promise<GitApi | null> {
   } catch { return null; }
 }
 
-/** Is this file ignored by git? false when the git extension is not there to say. */
-export async function isIgnored(file: vscode.Uri): Promise<boolean> {
+/** Is this file of the repository at `root` ignored by git? `unknown` when the git extension has no such repository to ask. */
+export async function isIgnored(file: vscode.Uri, root: vscode.Uri): Promise<IgnoreAnswer> {
   try {
     const repo = (await gitApi())?.getRepository(file);
-    if (!repo?.checkIgnore) return false;
-    return (await repo.checkIgnore([file.fsPath])).size > 0;
-  } catch { return false; }
+    return await ignoreAnswer(repo && { root: repo.rootUri.path, checkIgnore: repo.checkIgnore?.bind(repo) }, root.path, file.fsPath);
+  } catch { return "unknown"; }
 }
 
 /** The files git says are changed (staged or not) in the repository of `folder`; null when the git extension is not available. */

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { batches, isRepositoryPath, isScannableName, isSecretFileName, skipReason } from "../../src/core/paths.ts";
+import { batches, ignoreAnswer, isRepositoryPath, isScannableName, isSecretFileName, skipReason } from "../../src/core/paths.ts";
 
 describe("files that are secrets by name are never read", () => {
   for (const n of [".env", ".env.local", "prod.env", ".envrc", "server.pem", "id_rsa", "a/b/key.p12", ".npmrc", "kubeconfig", "dev.kubeconfig", "service-account-prod.json", "terraform.tfstate", "prod.tfvars", "credentials.json", "secrets.yaml", "x.secret"]) {
@@ -59,5 +59,22 @@ describe("requests", () => {
     assert.ok(out.every((b) => b.reduce((n, f) => n + f.content.length, 0) < 2_000_000));
     assert.equal(out.flat().length, 5);
     assert.deepEqual(batches([]), []);
+  });
+});
+
+describe("whether git ignores a file", () => {
+  const repo = (ignored: boolean, root = "/w/repo") => ({ root, checkIgnore: async (p: string[]) => new Set(ignored ? p : []) });
+  it("is what the repository the file belongs to says", async () => {
+    assert.equal(await ignoreAnswer(repo(true), "/w/repo", "/w/repo/svc/local.yaml"), "ignored");
+    assert.equal(await ignoreAnswer(repo(false), "/w/repo/", "/w/repo/svc/a.yaml"), "not_ignored");
+  });
+  it("is unknown, never 'not ignored', when the editor's git has not opened that repository", async () => {
+    // A subfolder is open and the parent repository was never opened, or git is missing or switched off.
+    assert.equal(await ignoreAnswer(null, "/w/repo", "/w/repo/svc/local.yaml"), "unknown");
+    assert.equal(await ignoreAnswer(undefined, "/w/repo", "/w/repo/svc/local.yaml"), "unknown");
+    assert.equal(await ignoreAnswer({ root: "/w/repo" }, "/w/repo", "/w/repo/svc/local.yaml"), "unknown");
+    // The git it has opened is another repository (a parent that never read this one's .gitignore).
+    assert.equal(await ignoreAnswer(repo(false, "/w"), "/w/repo", "/w/repo/svc/local.yaml"), "unknown");
+    assert.equal(await ignoreAnswer({ root: "/w/repo", checkIgnore: async () => { throw new Error("git failed"); } }, "/w/repo", "/w/repo/a.ts"), "unknown");
   });
 });
