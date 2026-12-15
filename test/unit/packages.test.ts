@@ -60,6 +60,17 @@ describe("lock files", () => {
     assert.deepEqual(read("yarn.lock", '# yarn lockfile v1\n\n"@scope/b@^1.0.0", "@scope/b@^1.2.0":\n  version "1.2.3"\n  resolved "x"\n\nlodash@^4.17.0:\n  version "4.17.20"\n'), ["npm:@scope/b@1.2.3#2", "npm:lodash@4.17.20#6"]);
     assert.deepEqual(read("yarn.lock", '__metadata:\n  version: 6\n\n"lodash@npm:^4.17.0":\n  version: 4.17.20\n  resolution: "lodash@npm:4.17.20"\n'), ["npm:lodash@4.17.20#3"]);
   });
+  it("yarn.lock: a dependency installed from an address with a token in it is sent by its name only", () => {
+    const text = '"my-lib@git+https://x-access-token:DUMMYTOKEN@host.test/acme/my-lib.git":\n  version "1.0.0"\n\n"@scope/b@https://u:DUMMYPASS@host.test/b.tgz":\n  version "2.0.0"\n';
+    assert.deepEqual(read("yarn.lock", text), ["npm:my-lib@1.0.0#0", "npm:@scope/b@2.0.0#3"]);
+    assert.ok(!JSON.stringify(readPackages("yarn.lock", text).map((p) => p.name)).includes("DUMMY"));
+  });
+  it("leaves out a name that is not of its ecosystem's form, so no part of an address is sent", () => {
+    const lock = '{\n  "lockfileVersion": 3,\n  "packages": {\n    "node_modules/a:DUMMYTOKEN@host": {\n      "version": "1.0.0"\n    },\n    "node_modules/ok": {\n      "version": "1.0.0"\n    }\n  }\n}';
+    assert.deepEqual(read("package-lock.json", lock), ["npm:ok@1.0.0#6"]);
+    assert.deepEqual(read("Cargo.lock", '[[package]]\nname = "a b"\nversion = "1.0.0"\n'), []);
+    assert.deepEqual(read("pom.xml", "<dependency>\n  <groupId>g</groupId>\n  <artifactId>a</artifactId>\n  <version>1.0</version>\n</dependency>"), ["Maven:g:a@1.0#2"], "Maven's group:artifact stays");
+  });
   it("pnpm-lock.yaml", () => {
     const text = "lockfileVersion: '9.0'\n\npackages:\n\n  lodash@4.17.20:\n    resolution: {integrity: x}\n\n  '@scope/b@2.0.0':\n    resolution: {}\n\nsnapshots:\n\n  react-dom@18.2.0(react@18.2.0):\n    dependencies: {}\n";
     assert.deepEqual(read("pnpm-lock.yaml", text), ["npm:lodash@4.17.20#4", "npm:@scope/b@2.0.0#7", "npm:react-dom@18.2.0#12"]);

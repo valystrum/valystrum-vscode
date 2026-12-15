@@ -89,7 +89,7 @@ export function lockedRanges(text: string, lockText: string): PackageRef[] {
     if (typeof version !== "string" || !/^\d+\.\d+\.\d+$/.test(version) || !inRange(d.value, version)) continue;
     out.push({ ...at(d.line, lines[d.line]!, `"${d.value}"`, "npm", d.name, version), declared: d.value });
   }
-  return out;
+  return out.filter(nameOk);
 }
 
 const LOCK_SECTIONS = new Set(["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "requires", "engines", "packages", "funding", "bin"]);
@@ -108,7 +108,8 @@ const yarnLock: Parser = (lines) => {
     const h = lines[i]!;
     if (!h || h.startsWith(" ") || h.startsWith("#") || !h.endsWith(":")) continue;
     const first = h.slice(0, -1).split(",")[0]!.trim().replace(/^"|"$/g, "");
-    const cut = first.lastIndexOf("@");
+    // The name ends at its first @ after a scope's: what follows is the range or an address, which can carry a token.
+    const cut = first.indexOf("@", 1);
     const name = cut > 0 ? first.slice(0, cut) : "";
     if (!name) continue;
     for (let j = i + 1; j < Math.min(lines.length, i + 6); j++) {
@@ -255,10 +256,17 @@ export const PACKAGES_PER_FILE_MAX = 2000;
 const MAX_LINE_CHARS = 2_000;
 const linesOf = (text: string) => text.split(/\r?\n/).map((l) => (l.length > MAX_LINE_CHARS ? "" : l));
 
+/**
+ * A name of the form its ecosystem allows: no space, no colon (but Maven's group:artifact), no @ (but an npm scope's).
+ * Anything else, such as part of an address with a token in it, is never sent.
+ */
+const NAME_FORM: Record<string, RegExp> = { npm: /^(?:@[^\s:@/]+\/)?[^\s:@/]+$/, Maven: /^[^\s:@]+:[^\s:@]+$/ };
+const nameOk = (r: PackageRef) => (NAME_FORM[r.ecosystem] ?? /^[^\s:@]+$/).test(r.name);
+
 export function readPackages(relPath: string, text: string): PackageRef[] {
   const parser = parserFor(relPath);
   if (!parser) return [];
-  return parser(linesOf(text));
+  return parser(linesOf(text)).filter(nameOk);
 }
 
 /** Distinct (ecosystem, name, version) triples, for the request: a package that appears in a hundred places is asked once. */

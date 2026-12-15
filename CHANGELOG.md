@@ -10,6 +10,7 @@ pre-release, one with an even minor number as a release.
 - Every notification is plain text: a sentence from the server can no longer carry a link that runs an editor command.
 - A git remote in the `helper::address` form (`hg::`, `gcrypt::`), with a scheme written with one slash, or with a user or a whole address in its path, is never sent; a query is cut off an scp address. Before, such an address could be sent with its password.
 - One very long line in a `package.json`, `.csproj`, `pnpm-lock.yaml` or `composer.lock`, or in `.git/config`, no longer freezes the editor's extensions: the readers take time in proportion to the file, and a manifest line over 2,000 characters is left out. A `.csproj` tag is read whatever the order of `Include` and `Version`.
+- A `yarn.lock` dependency installed from an address no longer sends part of that address (and a token in it) as its name: the name ends at its first `@`, and a package name that is not of its ecosystem's form is never sent.
 
 ## 0.1.1 (2026-12-15)
 
