@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { chooseRemote, parseGitConfig, parseHead, parseRemoteUrl, sanitiseRemote } from "../../src/core/repo.ts";
+import { chooseRemote, isCommitId, parseGitConfig, parseHead, parseRemoteUrl, sanitiseRemote } from "../../src/core/repo.ts";
 
 const sent = (url: string) => { const r = sanitiseRemote(url); return r.ok ? r.remote : null; };
 
@@ -142,5 +142,17 @@ describe("the sentence about credentials in a remote", () => {
     assert.ok(!/ghp_|:\/\/[^/\s]*@/.test(s));
     assert.match(credentialsSentence('o"rigin<x>'), /remote "originx" /, "the name is cleaned");
     assert.doesNotMatch(credentialsSentence(null), /remote "/);
+  });
+});
+
+describe("a commit id from the server, before it is handed to git", () => {
+  it("is a full SHA-1 or SHA-256 in hex, in either case", () => {
+    assert.ok(isCommitId("abc1234def5678abc1234def5678abc1234def56"));
+    assert.ok(isCommitId("ABC1234DEF5678ABC1234DEF5678ABC1234DEF56"));
+    assert.ok(isCommitId("a".repeat(64)));
+  });
+  it("is nothing else: an option, a ref, a range, a short id or a padded one", () => {
+    for (const s of ["--output=x", "-o", "HEAD", "HEAD~1", "main", "refs/heads/main", "origin/main", "abc..def", "abc1234", "a".repeat(41), "a".repeat(63),
+      ` ${"a".repeat(40)}`, `${"a".repeat(40)}\n`, `${"a".repeat(40)}:src/a.ts`, "g".repeat(40), "", null, undefined, 7]) assert.equal(isCommitId(s), false, String(s));
   });
 });

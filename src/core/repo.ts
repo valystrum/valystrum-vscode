@@ -165,6 +165,9 @@ export function chooseRemote(remotes: GitRemotes): { name: string; answer: Senda
   return null;
 }
 
+/** A full commit id (SHA-1 or SHA-256, in hex) and nothing else: the only form of a server's text handed to git. */
+export const isCommitId = (s: unknown): s is string => typeof s === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(s);
+
 /** `.git/HEAD`: the branch name, or null when HEAD is detached. */
 export function parseHead(text: string): { branch: string | null; sha: string | null } {
   const t = text.trim();

@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { ignoreAnswer, samePath, type IgnoreAnswer } from "../core/paths.ts";
-import { chooseRemote, parseGitConfig, parseHead } from "../core/repo.ts";
+import { chooseRemote, isCommitId, parseGitConfig, parseHead } from "../core/repo.ts";
 import type { RepoSource } from "../core/repo-controller.ts";
 
 export interface GitInfo {
@@ -101,6 +101,7 @@ export async function isIgnored(file: vscode.Uri, root: vscode.Uri): Promise<Ign
 
 /** A file's text in a commit of the repository at `root`; null when the editor's git cannot say (no such commit here). */
 export async function textAt(root: vscode.Uri, commit: string, rel: string): Promise<string | null> {
+  if (!isCommitId(commit)) return null;
   try {
     const repo = (await gitApi())?.getRepository(root);
     if (!repo?.show || !samePath(repo.rootUri.path, root.path)) return null;

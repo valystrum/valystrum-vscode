@@ -9,6 +9,7 @@ import { backoffDelay } from "./backoff.ts";
 import type { IdeFindings, IdeScan, RepoRef } from "./contract.ts";
 import { toSnapshot, type Snapshot } from "./cache.ts";
 import { isRepositoryPath } from "./paths.ts";
+import { isCommitId } from "./repo.ts";
 import {
   atLeast, ciFindings, previewFindings, shiftFinding, isQuiet, compareSeverity, type Context, type Edit, type Finding, type Severity,
 } from "./model.ts";
@@ -203,7 +204,8 @@ export class RepoController {
     const ciCommit = this.data?.scan?.commitSha || null;
     const earlier = new Map<string, string[]>();
     for (const f of files) {
-      if (!ciCommit || !this.d.earlierText || !isRepositoryPath(f.path) || !this.ci.some((c) => c.file === f.path)) continue;
+      // CI's commit comes from the server: only a full commit id is asked of git, never a ref, a range or an option.
+      if (!isCommitId(ciCommit) || !this.d.earlierText || !isRepositoryPath(f.path) || !this.ci.some((c) => c.file === f.path)) continue;
       const text = await this.d.earlierText(ciCommit, f.path).catch(() => null);
       if (text !== null) earlier.set(f.path, text.split(/\r?\n/));
     }

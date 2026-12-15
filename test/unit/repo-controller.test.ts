@@ -11,7 +11,7 @@ const row = { id: "f1", number: 1, status: "open", reason: "", reviewAt: null, d
 const site = (file: string, line: number, severity = "high", rule = "r1") => ({ kind: "sast" as const, ruleId: rule, title: "T", message: "M", severity, file, line, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: row });
 const data = (findings = [site("a.ts", 3), site("b.ts", 9, "low")]): IdeFindings => ({
   repository: { id: "r", provider: "github", fullName: "acme/web", defaultBranch: "main" },
-  scan: { id: "s", branch: "main", commitSha: "abc1234567", scannedAt: "2026-12-10T00:00:00Z", passed: false, url: "u" },
+  scan: { id: "s", branch: "main", commitSha: "abc1234567abc1234567abc1234567abc1234567", scannedAt: "2026-12-10T00:00:00Z", passed: false, url: "u" },
   otherBranch: false, asset: null, controls: [], findings, secrets: [], packages: [], more: { findings: 0, secrets: 0, packages: 0 },
 });
 const okR = (d: IdeFindings, etag = '"e1"'): ApiResult<IdeFindings> => ({ ok: true, data: d, etag });
@@ -251,7 +251,7 @@ describe("matching a saved file's findings to CI's by the line's text", () => {
     await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
     r.c.applyEdit("a.ts", { startLine: 1, startChar: 0, endLine: 1, endChar: 0, text: "x\n" });
     await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(x);", findings: [pf(4)] }]);
-    assert.deepEqual(asked, ["abc1234567:a.ts"]);
+    assert.deepEqual(asked, ["abc1234567abc1234567abc1234567abc1234567:a.ts"]);
     assert.equal(r.c.all().length, 0, "the moved line keeps its accepted risk");
     await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(y);", findings: [pf(4)] }]);
     assert.equal(r.c.all().length, 1, "the changed line comes back as new");
@@ -265,6 +265,15 @@ describe("matching a saved file's findings to CI's by the line's text", () => {
     r.c.applyEdit("a.ts", { startLine: 4, startChar: 7, endLine: 4, endChar: 8, text: "y" });
     await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(y);", findings: [pf(4)] }]);
     assert.equal(r.c.all().length, 1, "its own line edited: new");
+  });
+  it("asks git nothing for a commit from the server that is not a full commit id", async () => {
+    for (const sha of ["--output=x", "HEAD~1", "refs/heads/main", "abc1234"]) {
+      const asked: string[] = [];
+      const r = rig(() => okR({ ...data([accepted]), scan: { ...data().scan!, commitSha: sha } }), null, { earlierText: async (commit) => { asked.push(commit); return "a\nb\ndanger(x);"; } });
+      await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+      await r.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\ndanger(x);", findings: [pf(3)] }]);
+      assert.deepEqual(asked, [], sha);
+    }
   });
   it("applies previews in the order they came, and drops one that waited past a change of repository", async () => {
     let release!: () => void;
