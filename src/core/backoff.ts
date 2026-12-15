@@ -4,6 +4,10 @@
  */
 export const BACKOFF = { baseMs: 2_000, maxMs: 60_000 } as const;
 
+/** The longest wait a server can ask for, in seconds. A longer one (or one a timer cannot hold, which fires at once) is read as this. */
+export const MAX_SERVER_WAIT_SEC = 900;
+export const serverWait = (sec: number): number => (Number.isFinite(sec) ? Math.min(MAX_SERVER_WAIT_SEC, Math.max(0, sec)) : MAX_SERVER_WAIT_SEC);
+
 /**
  * The wait before retry number `attempt` (0 for the first): 2 s, 4 s, 8 s ... capped at 60 s, plus up to half as much
  * again at random, never over 60 s. `random` is injectable so a test pins it.

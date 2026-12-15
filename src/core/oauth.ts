@@ -5,6 +5,7 @@
  *
  * Nothing here logs a token, a code, a verifier or a state.
  */
+import { serverWait } from "./backoff.ts";
 import { HttpFailure, type Http } from "./http.ts";
 
 export const SCOPE = "ide";
@@ -89,7 +90,7 @@ async function call(http: Http, url: string, init: { method: "POST"; contentType
     let json: unknown = null;
     try { json = res.text ? JSON.parse(res.text) : null; } catch { json = null; }
     const retry = Number(res.headers["retry-after"]);
-    return { ok: true, value: { status: res.status, json, retryAfterSec: Number.isFinite(retry) && retry > 0 ? retry : 5 } };
+    return { ok: true, value: { status: res.status, json, retryAfterSec: retry > 0 ? serverWait(retry) : 5 } };
   } catch (e) {
     return { ok: false, failure: { kind: "unreachable", reason: e instanceof HttpFailure ? e.reason : "network" } };
   }

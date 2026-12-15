@@ -3,6 +3,7 @@
  * on a refused token, and every answer turned into a result a person can be told about in a sentence. Nothing here
  * throws for a server's answer, and no answer is ever shown as an error page.
  */
+import { serverWait } from "./backoff.ts";
 import { HttpFailure, type Http } from "./http.ts";
 import {
   CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, adviceData, aiInventoryData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, isErrorCode, packagesData, refusalError, scanData, sessionData,
@@ -254,7 +255,8 @@ export function failureOf(status: number, json: unknown, retryHeader?: string, f
     return fail("unavailable", "Valystrum could not answer just now. The editor keeps the findings it has.", { status });
   }
   const code = isErrorCode(e.code) ? e.code : undefined;
-  const retryAfterSec = e.retryAfter ?? (Number(retryHeader) > 0 ? Number(retryHeader) : undefined);
+  const asked = e.retryAfter ?? (Number(retryHeader) > 0 ? Number(retryHeader) : undefined);
+  const retryAfterSec = asked === undefined ? undefined : serverWait(asked);
   const base = { status, code, retryAfterSec };
 
   switch (code) {

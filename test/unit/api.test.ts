@@ -82,6 +82,10 @@ describe("what goes wrong, in a sentence a person can read", () => {
     ["a 200 that is not the contract's envelope", () => reply(200, "<html>captive portal</html>"), "unavailable", /Update the extension/],
     ["a 200 whose data has lost a field", () => ok({ ...findings, repository: undefined }), "unavailable", /Update the extension/],
   ];
+  it("a wait the server asks for is taken up to 15 minutes", async () => {
+    const t = setup(() => refusal(429, "rate_limited", "Too many checks.", 1e12, { "retry-after": "1e12" }));
+    assert.equal(failure(await t.api.findings({ repo: "a/b" }, null, undefined)).retryAfterSec, 900);
+  });
   for (const [name, answer, kind, text] of cases) {
     it(name, async () => {
       const t = setup(answer);

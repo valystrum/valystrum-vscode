@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { backoffDelay } from "../../src/core/backoff.ts";
+import { backoffDelay, MAX_SERVER_WAIT_SEC, serverWait } from "../../src/core/backoff.ts";
 
 describe("backoff", () => {
   it("starts at 2 s and doubles to a 60 s ceiling (no jitter)", () => {
@@ -20,6 +20,13 @@ describe("backoff", () => {
     assert.equal(backoffDelay(0, 40, () => 0), 40_000);
     assert.equal(backoffDelay(5, 10, () => 0), 60_000);
     assert.equal(backoffDelay(0, 90, () => 0), 90_000);
+  });
+  it("takes a server's wait up to 15 minutes, so a huge one cannot become a timer that fires at once", () => {
+    assert.equal(serverWait(40), 40);
+    assert.equal(serverWait(1e12), MAX_SERVER_WAIT_SEC);
+    assert.equal(serverWait(Infinity), MAX_SERVER_WAIT_SEC);
+    assert.equal(serverWait(-5), 0);
+    assert.equal(backoffDelay(0, serverWait(1e12), () => 0), 900_000);
   });
   it("copes with a negative or huge attempt", () => {
     assert.equal(backoffDelay(-3, 0, () => 0), 2000);

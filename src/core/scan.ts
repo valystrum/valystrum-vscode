@@ -9,7 +9,7 @@
  * - Nothing here waits on the editor: callers get callbacks, and every wait is a timer.
  */
 import type { ApiResult, Failure } from "./api.ts";
-import { backoffDelay } from "./backoff.ts";
+import { backoffDelay, serverWait } from "./backoff.ts";
 import { LIMITS, type IdePreviewFinding, type IdeScan, type ScanRequest } from "./contract.ts";
 
 export type ScanState =
@@ -165,6 +165,6 @@ export class ScanController {
     const answeredPaths = new Set(answered.map((f) => f.path));
     const left = [...batch.paths].filter((p) => !answeredPaths.has(p));
     if (left.length === 0) { this.attempt = 0; this.d.onState({ kind: "idle" }); return; }
-    retryLater(data.status === "delayed" ? "busy" : "unavailable", data.retryAfter ?? 0, left);
+    retryLater(data.status === "delayed" ? "busy" : "unavailable", serverWait(data.retryAfter ?? 0), left);
   }
 }
