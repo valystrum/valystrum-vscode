@@ -75,7 +75,7 @@ A repository's own settings (`.vscode/settings.json`) can ask for less to be sen
 
 ## Limits
 
-- Five files at a time, 512,000 bytes each, 2 MB a request, 500 packages a request. A manifest with more than 2,000 packages is checked up to 2,000, and says so.
+- Five files at a time, 512,000 bytes each, 2 MB a request, 500 packages a request. A manifest with more than 2,000 packages is checked up to 2,000, and says so; a manifest line over 2,000 characters is not read, and the file says its result is not clean.
 - 20 saved files a minute per person and 120 per organisation. A check answers in about 15 seconds; the extension waits at most 25.
 - Languages with rules: JavaScript and TypeScript, Python, Java, Go, C# and Scala, plus Terraform, CloudFormation, Kubernetes manifests, Helm and Dockerfiles. Files of other languages, for example PHP, Ruby, Rust, Kotlin, Swift, C and C++, are not sent, because there is nothing to check them against.
 - A file Valystrum could not read to the end, for example because of a syntax error, is reported as not checked, never as clean.

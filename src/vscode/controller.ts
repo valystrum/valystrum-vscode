@@ -11,7 +11,7 @@ import { versionFix } from "../core/fix-version.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
-import { isManifest, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
+import { isManifest, linesNotRead, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
 import { inExcludedFolder, inNestedRepository, packagesMayGo, savedText, skipReason } from "../core/paths.ts";
 import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
 import { credentialsSentence } from "../core/repo.ts";
@@ -745,10 +745,12 @@ export class Controller implements vscode.Disposable {
     clearTimeout(this.packageRetry.get(key));
     const ac = new AbortController();
     this.packageChecks.set(key, ac);
-    const refs = await this.refsOf(doc.uri, doc.getText());
+    const text = doc.getText();
+    const refs = await this.refsOf(doc.uri, text);
+    const unread = linesNotRead(text);
     // Reading the lock file takes a moment: a newer check or a new server address may have come in between.
     if (ac.signal.aborted || !this.packages) return;
-    if (refs.length === 0) { this.packageDiagnostics.delete(doc.uri); return; }
+    if (refs.length === 0 && unread === 0) { this.packageDiagnostics.delete(doc.uri); return; }
     const result = await this.packages.check(refs, ac.signal);
     if (ac.signal.aborted) return;
     const hit = this.folderOf(doc.uri);
@@ -770,6 +772,7 @@ export class Controller implements vscode.Disposable {
     const notes: string[] = [];
     if (result.unanswered.length) notes.push(`Valystrum has no advisory data for ${result.unanswered.join(", ")} packages yet, so they were not checked. This is not a clean result.`);
     if (result.skipped) notes.push(`Only the first 2,000 packages of this file were checked; ${result.skipped} were left out.`);
+    if (unread) notes.push(`${unread === 1 ? "One line" : `${unread} lines`} of this file ${unread === 1 ? "is" : "are"} longer than 2,000 characters and ${unread === 1 ? "was" : "were"} not read, so a package on ${unread === 1 ? "it" : "them"} was not checked. This is not a clean result.`);
     if (result.incomplete) notes.push(`${result.incomplete.message} Some packages were not checked yet.`);
     for (const n of notes) diags.push(Object.assign(new vscode.Diagnostic(new vscode.Range(0, 0, 0, 0), n, vscode.DiagnosticSeverity.Information), { source: "Valystrum packages" }));
     this.packageDiagnostics.set(doc.uri, diags);

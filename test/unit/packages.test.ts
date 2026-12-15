@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { distinct, isManifest, packageKey, readPackages } from "../../src/core/packages.ts";
+import { distinct, isManifest, linesNotRead, packageKey, readPackages } from "../../src/core/packages.ts";
 
 const read = (file: string, text: string) => readPackages(file, text).map((p) => `${p.ecosystem}:${p.name}@${p.version}#${p.line}`);
 
@@ -155,6 +155,11 @@ describe("a hostile manifest", () => {
     const { parseGitConfig } = await import("../../src/core/repo.ts");
     assert.ok(within(100, () => parseGitConfig(`[remote "origin"]\n\turl = a${" ".repeat(200_000)}b\n`)));
     assert.equal(parseGitConfig('[remote "origin"]\n\turl = "https://github.com/a/b.git"   # a comment\n')["origin"], "https://github.com/a/b.git", "a comment is still cut off");
+  });
+  it("counts the lines it leaves out for their length, so the editor can say the result is not clean", () => {
+    assert.equal(linesNotRead(`{\n"dependencies": {\n"a": "1.0.0"${" ".repeat(2_000)}\n}\n}`), 1);
+    assert.equal(linesNotRead(`${"x".repeat(2_000)}\r\n${"y".repeat(2_001)}\n${"z".repeat(5_000)}`), 2);
+    assert.equal(linesNotRead("a==1.0\nb==2.0\n"), 0);
   });
   it("still reads an ordinary line next to a long one, and a csproj tag whose attributes are in another order", () => {
     assert.deepEqual(read("App.csproj", `<Project>\n${"x".repeat(5_000)}\n<PackageReference Version="1.2.3" Include="A" />\n</Project>`), ["NuGet:A@1.2.3#2"]);

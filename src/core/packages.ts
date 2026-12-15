@@ -260,6 +260,8 @@ export const PACKAGES_PER_FILE_MAX = 2000;
 /** No manifest has a line this long: one that is, is left out (the parsers stay linear; this bounds them on top). */
 const MAX_LINE_CHARS = 2_000;
 const linesOf = (text: string) => text.split(/\r?\n/).map((l) => (l.length > MAX_LINE_CHARS ? "" : l));
+/** How many lines of a manifest are left out for their length: a package on one is not checked, so the result is not clean. */
+export const linesNotRead = (text: string) => text.split(/\r?\n/).filter((l) => l.length > MAX_LINE_CHARS).length;
 
 /**
  * A name of the form its ecosystem allows: no space, no colon (but Maven's group:artifact), no @ (but an npm scope's).
