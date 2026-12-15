@@ -27,6 +27,8 @@ export async function activate(context: vscode.ExtensionContext) {
       vscode.commands.registerCommand("valystrum.howToFix", (arg: unknown) => controller!.howToFix(arg)),
       vscode.commands.registerCommand("valystrum.openPackage", (f: never, p: never) => controller!.openPackage(f, p)),
       vscode.commands.registerCommand("valystrum.explain", (arg: unknown) => controller!.explain(arg)),
+      vscode.commands.registerCommand("valystrum.notAProblem", (arg: unknown) => controller!.notAProblem(arg)),
+      vscode.commands.registerCommand("valystrum.fixWithAssistant", (arg: unknown) => controller!.fixWithAssistant(arg)),
       vscode.commands.registerCommand("valystrum.addMcpServer", async () => {
         const r = await controller!.addMcpServer();
         void vscode.window.showInformationMessage(noticeText(r));

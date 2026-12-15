@@ -1,7 +1,8 @@
 import * as vscode from "vscode";
 import { describeRequest, KIND_LABEL } from "../core/exceptions.ts";
 import type { IdeException } from "../core/contract.ts";
-import { isQuiet, since, SEVERITIES, type Finding, type Severity } from "../core/model.ts";
+import { describeVerdict } from "../core/gate.ts";
+import { isQuiet, plainLabel, since, SEVERITIES, type Finding, type Severity } from "../core/model.ts";
 import { credentialsSentence } from "../core/repo.ts";
 import type { Controller, FolderState } from "./controller.ts";
 import { HELP_CONNECT_CI } from "./controller.ts";
@@ -12,6 +13,8 @@ type Node =
   | { t: "group"; f: FolderState; severity: Severity; items: Finding[] }
   | { t: "finding"; f: FolderState; finding: Finding }
   | { t: "quiet"; f: FolderState; items: Finding[] }
+  | { t: "gate"; f: FolderState }
+  | { t: "older"; f: FolderState; rel: string; items: Finding[] }
   | { t: "packages"; f: FolderState; items: NonNullable<FolderState["repo"]["data"]>["packages"] }
   | { t: "requests"; f: FolderState; items: IdeException[] }
   | { t: "request"; f: FolderState; r: IdeException };
@@ -46,6 +49,22 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
       case "group": {
         const i = new vscode.TreeItem(`${cap(n.severity)} (${n.items.length})`, n.severity === "critical" || n.severity === "high" ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
         i.iconPath = new vscode.ThemeIcon(n.severity === "critical" || n.severity === "high" ? "error" : n.severity === "medium" ? "warning" : "info");
+        return i;
+      }
+      case "gate": {
+        const v = n.f.verdict!;
+        const d = describeVerdict(v, n.f.changes.defaultBranch);
+        const open = v.kind === "blocked" || v.kind === "not_checked" || (v.kind === "pass" && v.noRules.length > 0);
+        const i = new vscode.TreeItem(`Will my PR pass? ${d.label}`, open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
+        i.iconPath = new vscode.ThemeIcon(GATE_ICON[v.kind]);
+        i.tooltip = d.detail;
+        i.description = v.kind === "blocked" ? `${v.blocking.length} blocking` : undefined;
+        return i;
+      }
+      case "older": {
+        const i = new vscode.TreeItem(`Older findings in ${plainLabel(n.rel.split("/").pop() ?? n.rel, 60)} (${n.items.length})`, vscode.TreeItemCollapsibleState.Collapsed);
+        i.iconPath = new vscode.ThemeIcon("history");
+        i.tooltip = "Findings in this file on lines your branch did not change. They are hidden in the editor by default; the pipeline still reads them.";
         return i;
       }
       case "quiet": { const i = new vscode.TreeItem(`Accepted or false positive (${n.items.length})`, vscode.TreeItemCollapsibleState.Collapsed); i.iconPath = new vscode.ThemeIcon("check"); return i; }
@@ -94,7 +113,8 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
     }
     if (n.t === "folder") return this.forFolder(n.f);
     if (n.t === "group") return n.items.map((finding) => ({ t: "finding", f: n.f, finding }) as Node);
-    if (n.t === "quiet") return n.items.map((finding) => ({ t: "finding", f: n.f, finding }) as Node);
+    if (n.t === "quiet" || n.t === "older") return n.items.map((finding) => ({ t: "finding", f: n.f, finding }) as Node);
+    if (n.t === "gate") return this.forGate(n.f);
     if (n.t === "requests") return n.items.map((r) => ({ t: "request", f: n.f, r }) as Node);
     if (n.t === "packages") return n.items.map((p) => ({ t: "info", label: `${p.name} ${p.version}`, description: p.advisories.map((a) => a.cve).join(", "), icon: "package", command: { command: "valystrum.openPackage", title: "Open", arguments: [n.f, p] } }) as Node);
     return [];
@@ -136,20 +156,46 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
       out.push({ t: "info", label: `${n} ${n === 1 ? "finding" : "findings"} left out`, description: "their path is not inside the repository", icon: "warning", tooltip: "Valystrum named a file outside this repository. Such a finding is not shown or opened." });
     }
     if (f.scanState.kind === "delayed") out.push({ t: "info", label: "Scan delayed", description: "Valystrum is busy; the editor will try again", icon: "watch" });
-    const all = f.repo.all(c.settings.minimumSeverity, true);
-    const loud = all.filter((x) => !(x.suppressed || (x.register && ["false_positive", "accepted_risk", "resolved"].includes(x.register.status))));
+    if (f.verdict) out.push({ t: "gate", f });
+    const every = f.repo.all(c.settings.minimumSeverity, true);
+    const all = c.shownOf(f, every);
+    const isLoud = (x: Finding) => !(x.suppressed || (x.register && ["false_positive", "accepted_risk", "resolved"].includes(x.register.status)));
+    const loud = all.filter(isLoud);
     const quiet = all.filter((x) => !loud.includes(x));
+    if (c.settings.showOnlyChangedLines && f.changes.problem && every.length) {
+      out.push({ t: "info", label: "Showing every finding", description: "the changed lines could not be read", icon: "info", tooltip: `Valystrum shows findings on the lines your branch changed, but ${f.changes.problem}, so every finding is shown.` });
+    }
     for (const s of SEVERITIES) {
       const items = loud.filter((x) => x.severity === s);
       if (items.length) out.push({ t: "group", f, severity: s, items });
     }
-    if (loud.length === 0 && st.kind === "ready" && !f.repo.leftOut) out.push({ t: "info", label: "No open findings", description: "in the last CI scan", icon: "pass" });
+    const hidden = every.filter(isLoud).length - loud.length;
+    if (loud.length === 0 && hidden > 0) out.push({ t: "info", label: "No findings on lines you changed", description: `${hidden} older ${hidden === 1 ? "finding is" : "findings are"} hidden`, icon: "pass", tooltip: "Only findings on lines your branch changed against the default branch are shown. The setting Show only changed lines shows them all." });
+    else if (loud.length === 0 && st.kind === "ready" && !f.repo.leftOut) out.push({ t: "info", label: "No open findings", description: "in the last CI scan", icon: "pass" });
+    const active = c.activeFile();
+    if (active?.f === f) {
+      const older = c.olderOf(f, active.rel);
+      if (older.length) out.push({ t: "older", f, rel: active.rel, items: older });
+    }
     if (quiet.length) out.push({ t: "quiet", f, items: quiet });
     if (f.requests.requests.length) out.push({ t: "requests", f, items: f.requests.requests });
     else if (f.requests.problem && st.kind === "ready") out.push({ t: "info", label: "Requests to close: not read", description: f.requests.problem, icon: "warning", tooltip: f.requests.problem });
     if (d?.packages.some((p) => p.advisories.length)) out.push({ t: "packages", f, items: d.packages.filter((p) => p.advisories.length) });
     return out;
   }
+
+  /** Under the verdict: what blocks, what waits to be checked, and the files the editor has no rules for. */
+  private forGate(f: FolderState): Node[] {
+    const v = f.verdict;
+    if (!v) return [];
+    if (v.kind === "blocked") return v.blocking.map((finding) => ({ t: "finding", f, finding }) as Node);
+    if (v.kind === "not_checked" && !v.rule) return [{ t: "info", label: "Refresh findings", description: "read the gate rule again", icon: "refresh", tooltip: v.why, command: { command: "valystrum.refresh", title: "Refresh findings" } }];
+    if (v.kind === "not_checked") return [{ t: "info", label: "Scan changed files", description: "check them as they are now", icon: "play", tooltip: v.why, command: { command: "valystrum.scanChanged", title: "Scan changed files" } }];
+    if (v.kind === "pass") return v.noRules.map((x) => ({ t: "info", label: plainLabel(x.path, 80), description: "no rules for this file", icon: "dash", tooltip: `Not checked: ${x.why ?? "the editor has no rules for it"}. It does not hold back a pass.` }) as Node);
+    return [];
+  }
 }
+
+const GATE_ICON = { pass: "pass", blocked: "error", not_checked: "question", no_gate: "circle-slash", report: "info" } as const;
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

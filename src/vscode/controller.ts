@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { AdviceBook, adviceHtml } from "../core/advice.ts";
+import { assistantPrompt, chatTargets, codeWindow, type ChatTarget, type CodeWindow } from "../core/assistant.ts";
 import { IdeApi, type Failure } from "../core/api.ts";
 import { readSnapshot, type Snapshot } from "../core/cache.ts";
 import { IDE_BETA, LIMITS, type IdeAdvice, type IdeSession } from "../core/contract.ts";
@@ -8,18 +9,21 @@ import { CryptoInventory } from "../core/crypto-inventory.ts";
 import { checkReason, ExceptionRequests, KIND_LABEL, requestFor, type ExceptionKind } from "../core/exceptions.ts";
 import { explainRefusal, explanationHtml, registerIdOf } from "../core/explain.ts";
 import { versionFix } from "../core/fix-version.ts";
+import { gateVerdict, textHash, type FileCheck, type IdeGate, type Verdict } from "../core/gate.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
 import { isManifest, linesNotRead, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
-import { inExcludedFolder, inNestedRepository, packagesMayGo, savedText, skipReason } from "../core/paths.ts";
+import { inExcludedFolder, inNestedRepository, packagesMayGo, savedText, skipReason, type Skip } from "../core/paths.ts";
 import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
 import { credentialsSentence } from "../core/repo.ts";
 import { RepoController } from "../core/repo-controller.ts";
 import { ScanController, type ScanState } from "../core/scan.ts";
 import { PROVIDER_ID, readSignInAnswer, SIGN_IN_COMMANDS, tokenSource, type SignInPart } from "../core/hand-out.ts";
 import { endLegacySession } from "../core/session.ts";
-import { changedFiles, discoverGit, fromRelative, isIgnored, relativeTo, textAt, type GitInfo } from "./git.ts";
+import { checkSuppressionReason, commentStyleOf, hasMarker, markerFor, suppressionInsert } from "../core/suppress.ts";
+import { FolderChanges } from "./changes.ts";
+import { changedFiles, discoverGit, fromRelative, isIgnored, relativeTo, textAt, watchGit, type GitInfo } from "./git.ts";
 import { registerMcp, type McpRegistration } from "./mcp.ts";
 import { BomTree } from "./bom-tree.ts";
 import { showPage, type ExplainPanel } from "./explain-panel.ts";
@@ -38,6 +42,19 @@ const info = (text: string, ...items: string[]) => vscode.window.showInformation
 const warn = (text: string) => vscode.window.showWarningMessage(noticeText(text));
 const error = (text: string) => vscode.window.showErrorMessage(noticeText(text));
 const MAX_CHANGED_FILES = 25;
+/** Why a file is not sent, as the end of a sentence. */
+const SKIP_WHY: Record<Skip, string> = { secret_name: "it is a secrets file by its name", bad_path: "its path is not inside the repository", excluded_folder: "it is in an excluded folder", not_scannable: "Valystrum has no rules for this kind of file", too_large: `it is over ${LIMITS.fileBytes.toLocaleString("en-GB")} bytes`, binary: "it is not a text file", generated: "it is generated", empty: "it is empty" };
+/** Skips that leave nothing for a check to find: such a changed file does not hold back a PASS. */
+const NOTHING_TO_CHECK: ReadonlySet<Skip> = new Set(["not_scannable", "empty", "binary"]);
+/** The argument the how-to-fix page's button passes: the finding the page shows. */
+const FROM_PANEL = "panel";
+/** The how-to-fix page's button: the one command that page may run. */
+const ASSISTANT_COMMAND = "valystrum.fixWithAssistant";
+const ASSISTANT_HREF = `command:${ASSISTANT_COMMAND}?${encodeURIComponent(JSON.stringify([{ from: FROM_PANEL }]))}`;
+/** A branch that changed more files than this is not judged: reading them all on every change would slow the editor. */
+const GATE_MAX_FILES = 300;
+/** A calm note in the status bar, for what follows a person's own click. */
+const note = (text: string) => vscode.window.setStatusBarMessage(noticeText(text), 8000);
 /** Where 0.1.1 and before kept the session, in this extension's own secret storage. Now only the sign-in part keeps one. */
 const LEGACY_SESSION_KEY = "valystrum.session.v1";
 
@@ -69,6 +86,17 @@ export interface FolderState {
   lastRead: number;
   /** The editor's git could not say whether the last saved file is ignored, so it was not sent: the panel says why. */
   gitUnknown: boolean;
+  /** What the branch changed against the default branch: which findings are shown by default, and what the gate reads. */
+  changes: FolderChanges;
+  /** The repository's gate rule (docs/preflight-contract.md), the last one read; null when none was or it is not offered. */
+  gate: IdeGate | null;
+  /** Why the gate could not be read, when none was read before. */
+  gateProblem: string | null;
+  /** "Will my PR pass?", or null when there is nothing to say (the gate is not offered). */
+  verdict: Verdict | null;
+  /** Each changed file's place for the gate, by its text: kept until the text or the list changes. */
+  checks: Map<string, { key: string; skip: Skip | "unreadable" | null; hash: string }>;
+  gitWatch: vscode.Disposable | null;
 }
 
 export type Phase = "signed_out" | "ready" | "scanning" | "delayed" | "offline" | "blocked" | "no_repository" | "remote_credentials" | "unknown_repository" | "idle";
@@ -76,7 +104,13 @@ export type Phase = "signed_out" | "ready" | "scanning" | "delayed" | "offline" 
 /** What a person is asked, for the request to close a finding. A seam so a test can answer without a dialog. */
 export interface Prompts {
   pickKind(findingTitle: string): Thenable<ExceptionKind | undefined>;
-  askReason(validate: (v: string) => string | undefined): Thenable<string | undefined>;
+  askReason(validate: (v: string) => string | undefined, value?: string): Thenable<string | undefined>;
+  /** Why the finding is not a problem here, for the comment. Required. */
+  notAProblemReason(validate: (v: string) => string | undefined): Thenable<string | undefined>;
+  /** After the comment: also ask an assessor to close the finding in Valystrum? A clear No. */
+  offerAskToClose(): Thenable<boolean>;
+  /** Which chat client gets the prompt, or "copy". */
+  pickAssistant(targets: ChatTarget[]): Thenable<ChatTarget | "copy" | undefined>;
 }
 
 const defaultPrompts: Prompts = {
@@ -90,12 +124,39 @@ const defaultPrompts: Prompts = {
     );
     return pick?.value;
   },
-  askReason: (validate) => vscode.window.showInputBox({
+  askReason: (validate, value) => vscode.window.showInputBox({
     title: "Valystrum: why should it be closed?",
     prompt: "An assessor decides on your reason. Write it in your own words, up to 2,000 characters. Do not paste code or secrets: no code is sent for this.",
+    value,
     ignoreFocusOut: true,
     validateInput: validate,
   }),
+  notAProblemReason: (validate) => vscode.window.showInputBox({
+    title: "Valystrum: why is this not a problem here?",
+    prompt: "Your reason goes in a comment above the line, which the pipeline's scan reads as a suppression. Required, one line.",
+    ignoreFocusOut: true,
+    validateInput: validate,
+  }),
+  async offerAskToClose() {
+    const pick = await vscode.window.showQuickPick(
+      [
+        { label: "No, only the comment", value: false },
+        { label: "Also ask an assessor to close it in Valystrum", description: "as a false positive or an accepted risk", value: true },
+      ],
+      { title: "Valystrum: the comment is added", placeHolder: "Also ask to close the finding in Valystrum?", ignoreFocusOut: true },
+    );
+    return pick?.value === true;
+  },
+  async pickAssistant(targets) {
+    const pick = await vscode.window.showQuickPick(
+      [
+        ...targets.map((t) => ({ label: t.label, description: t.takesText ? "the prompt goes in its input; you send it" : "opens it, with the prompt copied to paste", value: t as ChatTarget | "copy" })),
+        { label: "Copy prompt", description: "paste it in any assistant", value: "copy" as const },
+      ],
+      { title: "Valystrum: fix with my assistant", placeHolder: "Which assistant gets the finding and the advice?" },
+    );
+    return pick?.value;
+  },
 };
 
 export class Controller implements vscode.Disposable {
@@ -113,6 +174,8 @@ export class Controller implements vscode.Disposable {
   /** A sentence about why the editor is not working (shown in the panel and the status bar), when it is not. */
   problem: Failure | null = null;
   openExternal: (uri: vscode.Uri) => Thenable<boolean> = (uri) => vscode.env.openExternal(uri);
+  /** Puts a prompt on the clipboard. A seam: a test window that is not focused cannot reach the system clipboard. */
+  copy: (text: string) => Thenable<void> = (text) => vscode.env.clipboard.writeText(text);
 
   private readonly context: vscode.ExtensionContext;
   private readonly http: Http;
@@ -136,6 +199,10 @@ export class Controller implements vscode.Disposable {
   private adviceTurn = 0;
   private sessionReadAt = 0;
   private lastContext = new Map<string, boolean>();
+  /** The finding the how-to-fix panel shows, for its button. */
+  private adviceShown: { f: FolderState; finding: Finding } | null = null;
+  private rendering: Promise<void> | null = null;
+  private renderAgain = false;
 
   constructor(context: vscode.ExtensionContext, http: Http = fetchHttp) {
     this.context = context;
@@ -162,6 +229,7 @@ export class Controller implements vscode.Disposable {
       vscode.workspace.onDidChangeTextDocument((e) => this.onEdit(e)),
       vscode.window.onDidChangeWindowState((s) => { if (s.focused) void this.refreshAll(false); }),
       vscode.window.onDidChangeVisibleTextEditors((es) => { for (const e of es) void this.checkPackagesOf(e.document); }),
+      vscode.window.onDidChangeActiveTextEditor(() => this.changed()),
       vscode.authentication.onDidChangeSessions((e) => { if (e.provider.id === PROVIDER_ID) void this.onSessionsChanged(); }),
       vscode.languages.registerHoverProvider({ scheme: "file" }, { provideHover: (doc, pos) => this.hover(doc, pos) }),
       vscode.languages.registerCodeActionsProvider({ scheme: "file" }, { provideCodeActions: (doc, _range, ctx) => this.codeActions(doc, ctx) }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
@@ -179,7 +247,7 @@ export class Controller implements vscode.Disposable {
   /** Builds what depends on the server address and the session. */
   private rebuild(): void {
     const base = this.settings.baseUrl;
-    for (const fs_ of this.folders.values()) { fs_.scan.dispose(); fs_.repo.dispose(); fs_.requests.dispose(); fs_.inventory.dispose(); fs_.crypto.dispose(); }
+    for (const fs_ of this.folders.values()) { fs_.scan.dispose(); fs_.repo.dispose(); fs_.requests.dispose(); fs_.inventory.dispose(); fs_.crypto.dispose(); fs_.gitWatch?.dispose(); }
     this.folders.clear();
     this.diagnostics.clear();
     this.packageDiagnostics.clear();
@@ -244,7 +312,7 @@ export class Controller implements vscode.Disposable {
     if (!this.api) return;
     const wanted = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file");
     for (const [key, fstate] of this.folders) {
-      if (!wanted.some((f) => f.uri.toString() === key)) { fstate.scan.dispose(); fstate.repo.dispose(); fstate.requests.dispose(); fstate.inventory.dispose(); fstate.crypto.dispose(); this.folders.delete(key); }
+      if (!wanted.some((f) => f.uri.toString() === key)) { fstate.scan.dispose(); fstate.repo.dispose(); fstate.requests.dispose(); fstate.inventory.dispose(); fstate.crypto.dispose(); fstate.gitWatch?.dispose(); this.folders.delete(key); }
     }
     for (const folder of wanted) if (!this.folders.has(folder.uri.toString())) await this.addFolder(folder);
     this.changed();
@@ -275,12 +343,12 @@ export class Controller implements vscode.Disposable {
     const scan: ScanController = new ScanController({
       scan: (body, signal) => api.scan(body, signal),
       target: () => (this.signedIn ? repo.target : null),
-      onState: (s) => { fstate.scanState = s; if (s.kind === "blocked") this.blocked(s.failure); this.changed(); },
+      onState: (s) => { fstate.scanState = s; if (s.kind === "blocked") this.blocked(s.failure); this.scheduleRender(); },
       onResults: (files) => { void repo.applyPreview(files); },
       onUnread: (paths) => repo.markUnread(paths),
       allow: (path) => vscode.workspace.isTrusted && this.signedIn && !inExcludedFolder(path, this.settings.excludedFolders),
     });
-    const fstate: FolderState = { folder, git: null, repo, scan, requests, inventory, crypto, scanState: { kind: "idle" }, shown: new Set(), lastRead: 0, gitUnknown: false };
+    const fstate: FolderState = { folder, git: null, repo, scan, requests, inventory, crypto, scanState: { kind: "idle" }, shown: new Set(), lastRead: 0, gitUnknown: false, changes: new FolderChanges(), gate: null, gateProblem: null, verdict: null, checks: new Map(), gitWatch: null };
     this.folders.set(key, fstate);
     await this.bind(fstate);
   }
@@ -288,11 +356,36 @@ export class Controller implements vscode.Disposable {
   /** Read the folder's git remote and branch, and (when signed in) the repository's findings. */
   private async bind(f: FolderState): Promise<void> {
     f.git = await discoverGit(f.folder.uri);
+    await this.watch(f);
     if (!this.signedIn) { this.changed(); return; }
     await f.repo.setSource(f.git?.source ?? null, f.git?.remoteProblem ?? null);
     f.lastRead = Date.now();
     await this.loadRequests(f);
-    await this.loadInventory(f); await this.loadCrypto(f);
+    await this.loadInventory(f); await this.loadCrypto(f); await this.loadGate(f);
+  }
+
+  /** git's own changes (a commit, a checkout, a save, staging) make the folder's changed lines and files be read again. */
+  private async watch(f: FolderState): Promise<void> {
+    f.gitWatch?.dispose();
+    f.gitWatch = null;
+    f.changes.markStale();
+    if (!f.git) return;
+    const watching = await watchGit(f.git.root, () => { f.changes.markStale(); this.scheduleRender(300); });
+    if (this.folders.get(f.folder.uri.toString()) === f) f.gitWatch = watching; else watching.dispose();
+  }
+
+  /** The repository's gate rule, when this Valystrum offers it (the session lists "gate") and knows the repository. */
+  private async loadGate(f: FolderState): Promise<void> {
+    if (!this.api || !this.signedIn || !f.git?.source || !supports(this.api, "gate") || f.repo.state.kind === "unknown_repository") { f.gate = null; f.gateProblem = null; return; }
+    const r = await this.api.gate({ remote: f.git.source.remote });
+    if (r.ok && "data" in r) { f.gate = r.data; f.gateProblem = null; }
+    else if (!r.ok && r.failure.kind !== "cancelled") {
+      // Not offered after all (no such route, not on the plan) or no such repository: nothing is shown. Else the last answer stays.
+      if (r.failure.kind === "unknown_repository" || !supports(this.api, "gate")) { f.gate = null; f.gateProblem = null; }
+      else f.gateProblem = `Valystrum's gate rule could not be read just now. ${r.failure.message}`;
+      if (r.failure.kind === "signed_out") void this.onSessionsChanged();
+    }
+    this.scheduleRender();
   }
 
   /** The organisation this token is for, for the status bar and the panel. A failure leaves it unknown: nothing else depends on it. */
@@ -309,6 +402,7 @@ export class Controller implements vscode.Disposable {
       if (!supports(api, "exceptionRequests")) f.requests.reset();
       if (!supports(api, "aiInventory")) f.inventory.reset();
       if (!supports(api, "cryptoInventory")) f.crypto.reset();
+      if (!supports(api, "gate")) { f.gate = null; f.gateProblem = null; }
     }
     this.changed();
   }
@@ -343,20 +437,23 @@ export class Controller implements vscode.Disposable {
       f.lastRead = Date.now();
       const key = (g: GitInfo | null) => (g?.source ? `${g.source.remote}\n${g.source.branch ?? ""}` : g?.remoteProblem ?? "");
       const before = key(f.git);
+      const root = f.git?.root.toString();
       f.git = await discoverGit(f.folder.uri);
+      if (f.git?.root.toString() !== root) await this.watch(f);
+      f.changes.markStale();
       if (key(f.git) !== before) await f.repo.setSource(f.git?.source ?? null, f.git?.remoteProblem ?? null);
       else if (force && !f.repo.name) { await f.repo.setSource(null); await f.repo.setSource(f.git?.source ?? null, f.git?.remoteProblem ?? null); }
       else await f.repo.refresh();
       await this.loadRequests(f);
-      await this.loadInventory(f); await this.loadCrypto(f);
+      await this.loadInventory(f); await this.loadCrypto(f); await this.loadGate(f);
     }
-    this.changed();
+    this.scheduleRender();
   }
 
   private clearAll(): void {
     this.organisation = null;
     this.api?.forgetSession();
-    for (const f of this.folders.values()) { f.scan.clear(); f.repo.reset(); f.requests.reset(); f.inventory.reset(); f.crypto.reset(); }
+    for (const f of this.folders.values()) { f.scan.clear(); f.repo.reset(); f.requests.reset(); f.inventory.reset(); f.crypto.reset(); f.gate = null; f.gateProblem = null; f.verdict = null; }
     this.dropSnapshots();
     this.diagnostics.clear();
     this.packageDiagnostics.clear();
@@ -366,7 +463,7 @@ export class Controller implements vscode.Disposable {
     for (const t of this.packageRetry.values()) clearTimeout(t);
     for (const a of this.packageChecks.values()) a.abort();
     this.explainPanel?.panel.dispose(); this.advicePanel?.panel.dispose();
-    this.explainPanel = null; this.advicePanel = null;
+    this.explainPanel = null; this.advicePanel = null; this.adviceShown = null;
     this.problem = null;
   }
 
@@ -444,11 +541,17 @@ export class Controller implements vscode.Disposable {
     if (!this.guard()) return;
     const picked: Array<{ f: FolderState; rel: string; uri: vscode.Uri }> = [];
     for (const f of this.folders.values()) {
-      const uris = (await changedFiles(f.git?.root ?? f.folder.uri)) ?? [...this.savedThisSession.values()];
-      for (const uri of uris) { const hit = this.folderOf(uri); if (hit?.f === f) picked.push({ f, rel: hit.rel, uri }); }
+      const root = f.git?.root ?? f.folder.uri;
+      const uris = (await changedFiles(root)) ?? [...this.savedThisSession.values()];
+      // And what the branch changed against the default branch, committed or not: the files the gate reads.
+      const seen = new Set<string>();
+      for (const uri of [...uris, ...f.changes.changedPaths().map((rel) => fromRelative(root, rel))]) {
+        const hit = this.folderOf(uri);
+        if (hit?.f === f && !seen.has(hit.rel)) { seen.add(hit.rel); picked.push({ f, rel: hit.rel, uri }); }
+      }
     }
     const files: Array<{ f: FolderState; path: string; content: string }> = [];
-    let skipped = 0;
+    let skipped = 0, current = 0;
     for (const p of picked) {
       if (files.length >= MAX_CHANGED_FILES) { skipped++; continue; }
       let text: string | null = null;
@@ -462,8 +565,11 @@ export class Controller implements vscode.Disposable {
         await read();
       } catch { continue; }
       const reason = await this.skip(p.f, p.uri, p.rel, () => text ?? "");
-      if (!reason) files.push({ f: p.f, path: p.rel, content: text ?? "" });
+      if (reason) continue;
+      if (p.f.repo.checkedAs(p.rel, textHash(text ?? ""))) { current++; continue; }
+      files.push({ f: p.f, path: p.rel, content: text ?? "" });
     }
+    if (files.length === 0 && current > 0) { note(`Valystrum: ${current === 1 ? "the changed file is" : `all ${current} changed files are`} already checked as ${current === 1 ? "it is" : "they are"} now.`); return; }
     if (files.length === 0) { void info("Valystrum: there are no changed files to scan (only JavaScript, TypeScript, Python, Java, Go, C#, Scala, Terraform, YAML and Docker files are checked)."); return; }
     for (const f of this.folders.values()) f.scan.enqueueNow(files.filter((x) => x.f === f).map((x) => ({ path: x.path, content: x.content })));
     if (skipped) void info(`Valystrum: scanning the first ${MAX_CHANGED_FILES} changed files; ${skipped} more were left out. Run it again for the rest.`);
@@ -515,7 +621,7 @@ export class Controller implements vscode.Disposable {
   }
 
   /** "Ask to close this finding": the kind, the reason, and one request. The editor never decides it. */
-  async askToClose(arg?: unknown): Promise<void> {
+  async askToClose(arg?: unknown, reasonSoFar?: string): Promise<void> {
     if (!this.guard()) return;
     const hit = this.findingFrom(arg);
     if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
@@ -531,11 +637,11 @@ export class Controller implements vscode.Disposable {
 
     const kind = await this.prompts.pickKind(finding.title || finding.ruleId);
     if (!kind) return;
-    const reason = await this.prompts.askReason((v) => { const c = checkReason(v); return c.ok ? undefined : c.message; });
+    const reason = await this.prompts.askReason((v) => { const c = checkReason(v); return c.ok ? undefined : c.message; }, reasonSoFar);
     if (reason === undefined) return;
     const r = await f.requests.ask(remote, { findingId: id, kind, reason });
     this.updatePhase2();
-    if (r.ok) { void info(`Valystrum: your request to close this finding as ${KIND_LABEL[kind]} is waiting for an assessor. You can follow it under "Requests to close" in the Valystrum view.`); return; }
+    if (r.ok) { note(`Valystrum: your request to close this finding as ${KIND_LABEL[kind]} is waiting for an assessor. Follow it under "Requests to close" in the Valystrum view.`); return; }
     if (r.failure?.kind === "signed_out") void this.onSessionsChanged();
     void warn(`Valystrum: ${r.message}`);
   }
@@ -590,7 +696,78 @@ export class Controller implements vscode.Disposable {
     } else note = "No fix advice from this Valystrum, so only what the finding itself says is shown. The extension asks again in a few minutes, or use Refresh findings.";
     if (turn !== this.adviceTurn || !this.signedIn) return;
     const link = safeLink(finding.register?.url, this.settings.baseUrl)?.toString() ?? null;
-    this.advicePanel = showPage(this.advicePanel, { viewType: "valystrum.advice", title: "Valystrum: how to fix" }, adviceHtml(finding, advice, { note, link }));
+    this.adviceShown = { f, finding };
+    this.advicePanel = showPage(this.advicePanel, { viewType: "valystrum.advice", title: "Valystrum: how to fix", commands: [ASSISTANT_COMMAND] }, adviceHtml(finding, advice, { note, link, assistant: ASSISTANT_HREF }));
+  }
+
+  /**
+   * "Not a problem here": a comment above the finding's line that the pipeline's scan reads as a suppression
+   * (`nosemgrep: <rule> -- <reason>`, or Trivy's `trivy:ignore:<id>` in infrastructure code), with the developer's reason.
+   * Nothing is sent for it. Then, only on a clear yes, the request to close the finding in Valystrum as well.
+   */
+  async notAProblem(arg?: unknown): Promise<void> {
+    if (!this.guard()) return;
+    const hit = this.findingFrom(arg);
+    if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
+    const { f, finding } = hit;
+    const marker = markerFor(finding);
+    if (!marker.ok) { void info(`Valystrum: ${marker.message}`); return; }
+    const uri = fromRelative(f.git?.root ?? f.folder.uri, finding.file);
+    let doc: vscode.TextDocument;
+    try { doc = await vscode.workspace.openTextDocument(uri); } catch { void warn(`Valystrum: ${plainLabel(finding.file, 80)} could not be opened, so no comment was added.`); return; }
+    const style = commentStyleOf(doc.languageId);
+    if (!style) { void info(`Valystrum: the extension does not know how to write a comment in this kind of file (${plainLabel(doc.languageId, 40)}), so nothing was added. You can still ask to close the finding in Valystrum.`); return; }
+    const at = Math.min(Math.max(0, finding.line - 1), doc.lineCount - 1);
+    if (hasMarker(at > 0 ? doc.lineAt(at - 1).text : undefined, marker.marker)) { void info("Valystrum: the line above already says this finding is not a problem here. Save the file to check it again."); return; }
+    const reason = await this.prompts.notAProblemReason(checkSuppressionReason);
+    if (reason === undefined) return;
+    const lineNow = at < doc.lineCount ? doc.lineAt(at).text : "";
+    const insert = suppressionInsert({ style, marker: marker.marker, reason, lineText: lineNow, eol: doc.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n" });
+    if (!insert.ok) { void info(`Valystrum: ${insert.message}`); return; }
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(uri, new vscode.Position(at, 0), insert.text);
+    if (!(await vscode.workspace.applyEdit(edit))) { void warn("Valystrum: the comment could not be added. The file may be read-only or changed meanwhile."); return; }
+    await vscode.window.showTextDocument(doc, { selection: new vscode.Range(at, 0, at, 0) });
+    note("Valystrum: the comment is added. Save the file and the finding is checked again; commit it and the pipeline reads it too.");
+    const canAsk = finding.register !== null && !this.whyNot("exceptionRequests", finding) && !isQuiet(finding) && requestFor(f.requests.requests, finding.register.id)?.state !== "pending";
+    if (canAsk && (await this.prompts.offerAskToClose())) await this.askToClose({ f, finding }, reason);
+  }
+
+  /**
+   * "Fix with my assistant": the finding, its rule, the advice and a few lines around it, as one prompt for the chat client
+   * the developer picks (the editor's own chat gets it in its input, unsent; another is opened with it on the clipboard), or
+   * copied. The code comes only from a file the extension would send, and never a line with a secret Valystrum found.
+   */
+  async fixWithAssistant(arg?: unknown): Promise<void> {
+    if (!this.guard()) return;
+    const fromPanel = !!arg && typeof arg === "object" && (arg as { from?: unknown }).from === FROM_PANEL;
+    const hit = fromPanel ? (this.adviceShown && this.findingFrom(this.adviceShown)) : this.findingFrom(arg);
+    if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
+    const { f, finding } = hit;
+    let advice: IdeAdvice | null = null;
+    if (this.api && this.adviceBook && supports(this.api, "advice")) advice = (await this.adviceBook.of(finding.ruleId)).advice;
+    const prompt = assistantPrompt({ finding, advice, code: await this.codeFor(f, finding) });
+    const targets = chatTargets(await vscode.commands.getCommands(true));
+    const pick = targets.length ? await this.prompts.pickAssistant(targets) : "copy";
+    if (!pick) return;
+    if (pick !== "copy" && pick.takesText) {
+      try { await vscode.commands.executeCommand(pick.command, { query: prompt, isPartialQuery: true }); return; } catch { /* copied instead, below */ }
+    }
+    await this.copy(prompt);
+    if (pick === "copy") { note(`Valystrum: the prompt is copied. Paste it in your assistant.${targets.length ? "" : " No chat client was found in this editor."}`); return; }
+    try { await vscode.commands.executeCommand(pick.command); } catch { /* the prompt is copied all the same */ }
+    note(`Valystrum: the prompt is copied. Paste it in ${pick.label}.`);
+  }
+
+  /** The lines around a finding that may go in a prompt: none for a secret, or from a file the extension would not send. */
+  private async codeFor(f: FolderState, finding: Finding): Promise<CodeWindow | null> {
+    if (finding.kind === "secret") return null;
+    const uri = fromRelative(f.git?.root ?? f.folder.uri, finding.file);
+    const text = await this.textOf(uri);
+    if (text === null || (await this.skip(f, uri, finding.file, () => text))) return null;
+    // A secret's line in the last CI scan or a check of the saved file: left out, whatever finding the prompt is about.
+    const secrets = [...(f.repo.data?.secrets ?? []).filter((x) => x.file === finding.file).map((x) => x.line), ...f.repo.forFile(finding.file, "low", true).filter((x) => x.kind === "secret").map((x) => x.line)];
+    return codeWindow(text, finding.line, finding.endLine, new Set(secrets));
   }
 
   /**
@@ -610,6 +787,8 @@ export class Controller implements vscode.Disposable {
       if (!finding || seen.has(finding.key)) continue;
       seen.add(finding.key);
       out.push(this.action("Valystrum: how to fix this", "valystrum.howToFix", hit.f, finding, d));
+      out.push(this.action("Valystrum: fix with my assistant", ASSISTANT_COMMAND, hit.f, finding, d));
+      if (finding.kind !== "secret" && !isQuiet(finding)) out.push(this.action("Valystrum: not a problem here (add a comment)", "valystrum.notAProblem", hit.f, finding, d));
       if (!finding.register) continue;
       if (supports(this.api, "explain")) out.push(this.action("Valystrum: explain this finding", "valystrum.explain", hit.f, finding, d));
       if (supports(this.api, "exceptionRequests") && !isQuiet(finding)) out.push(this.action("Valystrum: ask to close this finding", "valystrum.askToClose", hit.f, finding, d));
@@ -688,7 +867,7 @@ export class Controller implements vscode.Disposable {
   private async skip(f: FolderState, uri: vscode.Uri, rel: string, read: () => string): Promise<string | null> {
     const why = skipReason(rel, this.settings.excludedFolders, read);
     if (why) {
-      return ({ secret_name: "it is a secrets file by its name", bad_path: "its path is not inside the repository", excluded_folder: "it is in an excluded folder", not_scannable: "Valystrum has no rules for this kind of file", too_large: `it is over ${LIMITS.fileBytes.toLocaleString("en-GB")} bytes`, binary: "it is not a text file", generated: "it is generated", empty: "it is empty" } as const)[why];
+      return SKIP_WHY[why];
     }
     const root = f.git?.root ?? f.folder.uri;
     if (await inNestedRepository(rel, this.hasGit(f))) return "it belongs to another git repository inside this folder";
@@ -703,9 +882,101 @@ export class Controller implements vscode.Disposable {
 
   private changed(): void { this.onDidChange.fire(); }
 
-  private scheduleRender(): void {
+  private scheduleRender(delay = 40): void {
     clearTimeout(this.renderTimer);
-    this.renderTimer = setTimeout(() => { this.render(); this.changed(); }, 40);
+    this.renderTimer = setTimeout(() => void this.renderNow(), delay);
+  }
+
+  /** Reads what changed (the branch's files and lines, the verdict), then shows it. One at a time; a call meanwhile runs it again. */
+  private renderNow(): Promise<void> {
+    if (this.rendering) { this.renderAgain = true; return this.rendering; }
+    this.rendering = (async () => {
+      do {
+        this.renderAgain = false;
+        for (const f of [...this.folders.values()]) await this.updateChanges(f).catch(() => { f.verdict = null; });
+        this.render();
+        this.changed();
+      } while (this.renderAgain);
+    })().finally(() => { this.rendering = null; });
+    return this.rendering;
+  }
+
+  /** The branch's changed files and the changed lines of every file with a finding, then the gate's verdict. */
+  private async updateChanges(f: FolderState): Promise<void> {
+    const root = f.git?.root;
+    if (!root || !this.signedIn) { f.verdict = null; return; }
+    await f.changes.update(root, f.git?.remoteName ?? null, f.repo.data?.repository.defaultBranch ?? null);
+    for (const rel of new Set(f.repo.all("low", true).map((x) => x.file))) {
+      const uri = fromRelative(root, rel);
+      const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+      await f.changes.read(root, rel, f.repo.hasPreview(rel), open ? `v${open.version}` : null, () => (open ? Promise.resolve(open.getText()) : this.textOf(uri)));
+    }
+    f.verdict = await this.verdictOf(f);
+  }
+
+  /** "Will my PR pass?" for the folder: the gate rule on every finding of every changed file, as the pipeline judges. */
+  private async verdictOf(f: FolderState): Promise<Verdict | null> {
+    if (!f.gate && !f.gateProblem) return null;
+    const paths = f.changes.problem ? [] : f.changes.changedPaths();
+    let problem = f.changes.problem;
+    if (paths.length > GATE_MAX_FILES) problem = `the branch changed ${paths.length.toLocaleString("en-GB")} files against ${plainLabel(f.changes.defaultBranch ?? "the default branch", 60)}, more than the ${GATE_MAX_FILES} the editor judges. The pipeline's own check is the answer here`;
+    const files: FileCheck[] = [];
+    if (!problem) for (const rel of paths) { const c = await this.checkOf(f, rel); if (c) files.push(c); }
+    for (const rel of f.checks.keys()) if (!paths.includes(rel)) f.checks.delete(rel);
+    const changed = new Set(paths);
+    return gateVerdict({
+      answer: f.gate, readProblem: f.gateProblem, problem, files,
+      findings: f.repo.all("low", true).filter((x) => changed.has(x.file)),
+      isOlder: (x) => !f.changes.isChanged(x),
+    });
+  }
+
+  /**
+   * Where a changed file stands for the gate, or null for a folder git lists as a whole (another repository inside this
+   * one): not a file of this repository. Its saved text is read again only when the open file or the list changed.
+   */
+  private async checkOf(f: FolderState, rel: string): Promise<FileCheck | null> {
+    const uri = fromRelative(f.git?.root ?? f.folder.uri, rel);
+    const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+    const key = `${open && !open.isDirty ? `v${open.version}` : `g${f.changes.listGeneration}`}\n${this.settings.excludedFolders.join("\n")}`;
+    let c = f.checks.get(rel);
+    if (c?.key !== key) {
+      // The name and the folder first: a file that is never sent is not read for this either.
+      const byName = skipReason(rel, this.settings.excludedFolders, () => "x");
+      let text: string | null = null;
+      if (!byName) try { text = await savedText(open, async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(uri))); } catch { text = null; }
+      if (text === null && !byName && ((await Promise.resolve(vscode.workspace.fs.stat(uri)).then((st) => st.type, () => 0)) & vscode.FileType.Directory)) return null;
+      c = { key, skip: byName ?? (text === null ? "unreadable" : skipReason(rel, this.settings.excludedFolders, () => text!)), hash: text === null ? "" : textHash(text) };
+      f.checks.set(rel, c);
+    }
+    if (c.skip && c.skip !== "unreadable") return { path: rel, state: NOTHING_TO_CHECK.has(c.skip) ? "no_rules" : "not_sent", why: SKIP_WHY[c.skip] };
+    if (f.scan.has(rel)) return { path: rel, state: "checking" };
+    if (!c.skip && f.repo.checkedAs(rel, c.hash)) return { path: rel, state: "checked" };
+    return { path: rel, state: "unchecked" };
+  }
+
+  /** The findings shown by default: those on lines the branch changed. All of them when the setting says so, or the changes cannot be read. */
+  shownOf(f: FolderState, list: Finding[]): Finding[] {
+    return this.settings.showOnlyChangedLines ? list.filter((x) => f.changes.isChanged(x)) : list;
+  }
+
+  /** The findings of a file on lines the branch did not change, which the default hides: the "older findings in this file". */
+  olderOf(f: FolderState, rel: string): Finding[] {
+    if (!this.settings.showOnlyChangedLines || f.changes.problem) return [];
+    return f.repo.forFile(rel, this.settings.minimumSeverity).filter((x) => !f.changes.isChanged(x));
+  }
+
+  /** The folder and path of the file in the active editor, when it is in one. */
+  activeFile(): { f: FolderState; rel: string } | null {
+    const ed = vscode.window.activeTextEditor;
+    return ed ? this.folderOf(ed.document.uri) : null;
+  }
+
+  /** The folder the gate's status bar item speaks for: the active file's, else the first with a verdict. */
+  gateFolder(): FolderState | null {
+    const active = this.activeFile()?.f;
+    if (active?.verdict) return active;
+    return [...this.folders.values()].find((f) => f.verdict) ?? null;
   }
 
   render(): void {
@@ -717,7 +988,8 @@ export class Controller implements vscode.Disposable {
       for (const rel of new Set([...f.repo.files(min), ...f.repo.unreadPaths()])) {
         const uri = fromRelative(root, rel);
         const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
-        const diags = f.repo.forFile(rel, min).map((x) => toDiagnostic(x, base, open));
+        const diags = this.shownOf(f, f.repo.forFile(rel, min)).map((x) => toDiagnostic(x, base, open));
+        if (diags.length === 0 && !f.repo.isUnread(rel)) continue;
         if (f.repo.isUnread(rel)) diags.push(new vscode.Diagnostic(new vscode.Range(0, 0, 0, 0), "Valystrum could not read this file to the end, so it was not checked. This is not a clean result.", vscode.DiagnosticSeverity.Information));
         this.diagnostics.set(uri, diags);
         next.add(uri.toString());
@@ -730,7 +1002,7 @@ export class Controller implements vscode.Disposable {
   private hover(doc: vscode.TextDocument, pos: vscode.Position): vscode.Hover | null {
     const hit = this.folderOf(doc.uri);
     if (!hit) return null;
-    const list = hit.f.repo.forFile(hit.rel, this.settings.minimumSeverity, true).filter((x) => {
+    const list = this.shownOf(hit.f, hit.f.repo.forFile(hit.rel, this.settings.minimumSeverity, true)).filter((x) => {
       const r = new vscode.Range(Math.max(0, x.line - 1), 0, Math.max(0, (x.endLine ?? x.line) - 1), 10_000);
       return r.contains(pos);
     });
@@ -881,8 +1153,10 @@ export class Controller implements vscode.Disposable {
     if (states.length > 0 && states.every((s) => s.repo.state.kind === "no_remote")) return { phase: "no_repository", text: "$(shield) Valystrum: no repository", tooltip: `${who}This folder has no git remote that Valystrum can match.\n\n${beta}` };
     if (states.length > 0 && states.every((s) => s.repo.state.kind === "remote_credentials")) return { phase: "remote_credentials", text: "$(warning) Valystrum: remote has credentials", tooltip: `${who}${credentialsSentence(states[0]!.git?.remoteName ?? null)}\n\n${beta}` };
     if (states.length > 0 && states.every((s) => s.repo.state.kind === "unknown_repository")) return { phase: "unknown_repository", text: "$(shield) Valystrum: repository unknown", tooltip: `${who}Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan.\n\n${beta}` };
-    const total = states.reduce((n, s) => n + s.repo.all(this.settings.minimumSeverity).length, 0);
-    return { phase: "ready", text: total ? `$(shield) Valystrum: ${total}` : "$(shield) Valystrum", tooltip: `${who}${total} finding${total === 1 ? "" : "s"} shown.\n\n${beta}` };
+    const total = states.reduce((n, s) => n + this.shownOf(s, s.repo.all(this.settings.minimumSeverity)).length, 0);
+    const unread = states.find((s) => s.changes.problem);
+    const scope = !this.settings.showOnlyChangedLines ? "" : unread ? ` Every finding is shown: ${unread.changes.problem}.` : " Only findings on lines your branch changed are counted; the setting Show only changed lines shows them all.";
+    return { phase: "ready", text: total ? `$(shield) Valystrum: ${total}` : "$(shield) Valystrum", tooltip: `${who}${total} finding${total === 1 ? "" : "s"} shown.${scope}\n\n${beta}` };
   }
 
   // ── Test hooks (extension host tests only) ─────────────────────────────────
@@ -892,13 +1166,16 @@ export class Controller implements vscode.Disposable {
       controller: this,
       folders: () => [...this.folders.values()],
       setOpenExternal: (fn: (uri: vscode.Uri) => Thenable<boolean>) => { this.openExternal = fn; },
-      setPrompts: (p: Prompts) => { this.prompts = p; },
+      setCopy: (fn: (text: string) => Thenable<void>) => { this.copy = fn; },
+      /** A test's answers in place of the dialogs; a prompt it leaves out stays the editor's own. */
+      setPrompts: (p: Partial<Prompts>) => { this.prompts = { ...defaultPrompts, ...p }; },
       explanation: () => this.explainPanel?.lastHtml ?? null,
       recommendation: () => this.advicePanel?.lastHtml ?? null,
       /** Makes the last session read old, so a test sees the poll ask again. */
       ageSession: () => { this.sessionReadAt = 0; },
       organisation: () => this.organisation,
-      flush: async () => { clearTimeout(this.renderTimer); this.render(); },
+      flush: async () => { clearTimeout(this.renderTimer); await this.renderNow(); },
+      verdict: (f: FolderState) => f.verdict,
       /** What this extension keeps in its own secret storage: since the sign-in part, never a session. */
       ownSession: () => this.context.secrets.get(LEGACY_SESSION_KEY),
       /** A test run refuses the editor's consent dialog: the test hands the sign-in part's own answer in its place. */
@@ -915,7 +1192,7 @@ export class Controller implements vscode.Disposable {
   dispose(): void {
     clearInterval(this.pollTimer);
     clearTimeout(this.renderTimer);
-    for (const f of this.folders.values()) { f.scan.dispose(); f.repo.dispose(); f.requests.dispose(); }
+    for (const f of this.folders.values()) { f.scan.dispose(); f.repo.dispose(); f.requests.dispose(); f.gitWatch?.dispose(); }
     for (const t of this.packageRetry.values()) clearTimeout(t);
     for (const a of this.packageChecks.values()) a.abort();
     for (const d of this.disposables) d.dispose();

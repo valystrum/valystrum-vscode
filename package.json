@@ -131,6 +131,18 @@
         "title": "Explain this finding",
         "category": "Valystrum",
         "icon": "$(sparkle)"
+      },
+      {
+        "command": "valystrum.notAProblem",
+        "title": "Not a problem here (add a comment)",
+        "category": "Valystrum",
+        "icon": "$(comment)"
+      },
+      {
+        "command": "valystrum.fixWithAssistant",
+        "title": "Fix with my assistant",
+        "category": "Valystrum",
+        "icon": "$(wand)"
       }
     ],
     "viewsContainers": {
@@ -184,6 +196,14 @@
           "when": "valystrum.signedIn && valystrum.explainAvailable"
         },
         {
+          "command": "valystrum.notAProblem",
+          "when": "valystrum.signedIn"
+        },
+        {
+          "command": "valystrum.fixWithAssistant",
+          "when": "valystrum.signedIn"
+        },
+        {
           "command": "valystrum.openFinding",
           "when": "false"
         },
@@ -222,6 +242,21 @@
           "command": "valystrum.askToClose",
           "when": "view == valystrum.findings && viewItem == finding.register && valystrum.exceptionsAvailable",
           "group": "valystrum@2"
+        },
+        {
+          "command": "valystrum.notAProblem",
+          "when": "view == valystrum.findings && viewItem =~ /^finding(\\.register)?$/",
+          "group": "inline@3"
+        },
+        {
+          "command": "valystrum.notAProblem",
+          "when": "view == valystrum.findings && viewItem =~ /^finding(\\.register)?$/",
+          "group": "valystrum@3"
+        },
+        {
+          "command": "valystrum.fixWithAssistant",
+          "when": "view == valystrum.findings && viewItem =~ /^finding/",
+          "group": "valystrum@4"
         }
       ]
     },
@@ -285,6 +320,12 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Underline vulnerable packages in manifests and lock files. Only package names and versions are sent."
+        },
+        "valystrum.showOnlyChangedLines": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Show only the findings on lines your branch changed against the default branch, committed or not; a new file counts as changed everywhere. When the changes cannot be read, every finding is shown. Switch it off to see every finding. A workspace cannot switch it on: it can only show you more."
         }
       }
     }
