@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
-import { ignoreAnswer, samePath, type IgnoreAnswer } from "../core/paths.ts";
+import { promises as fsp } from "node:fs";
+import { ignoreAnswer, sameFolder, type IgnoreAnswer } from "../core/paths.ts";
 import { chooseRemote, isCommitId, parseGitConfig, parseHead } from "../core/repo.ts";
 import type { RepoSource } from "../core/repo-controller.ts";
 
@@ -91,11 +92,14 @@ async function gitApi(): Promise<GitApi | null> {
   } catch { return null; }
 }
 
+/** A folder's real path: git names the folder a symbolic link or junction points to. */
+const realPath = (p: string) => fsp.realpath(p);
+
 /** Is this file of the repository at `root` ignored by git? `unknown` when the git extension has no such repository to ask. */
 export async function isIgnored(file: vscode.Uri, root: vscode.Uri): Promise<IgnoreAnswer> {
   try {
     const repo = (await gitApi())?.getRepository(file);
-    return await ignoreAnswer(repo && { root: repo.rootUri.path, checkIgnore: repo.checkIgnore?.bind(repo) }, root.path, file.fsPath);
+    return await ignoreAnswer(repo && { root: repo.rootUri.fsPath, checkIgnore: repo.checkIgnore?.bind(repo) }, root.fsPath, file.fsPath, realPath);
   } catch { return "unknown"; }
 }
 
@@ -104,7 +108,7 @@ export async function textAt(root: vscode.Uri, commit: string, rel: string): Pro
   if (!isCommitId(commit)) return null;
   try {
     const repo = (await gitApi())?.getRepository(root);
-    if (!repo?.show || !samePath(repo.rootUri.path, root.path)) return null;
+    if (!repo?.show || !(await sameFolder(repo.rootUri.fsPath, root.fsPath, realPath))) return null;
     return await repo.show(commit, fromRelative(root, rel).fsPath);
   } catch { return null; }
 }

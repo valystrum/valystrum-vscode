@@ -94,16 +94,27 @@ export async function savedText(open: { isDirty: boolean; getText(): string } | 
 /** What git says of a file. `unknown` (no repository to ask) is never read as "not ignored": such a file is not sent. */
 export type IgnoreAnswer = "ignored" | "not_ignored" | "unknown";
 
-export const samePath = (a: string, b: string) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
+const pathKey = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+export const samePath = (a: string, b: string) => pathKey(a) === pathKey(b);
+
+/**
+ * Whether two folders are one: the same path, or the same real path (`real`, the file system's realpath) when one is
+ * reached through a symbolic link or a junction, as git names the folder a link points to. An error is "not the same".
+ */
+export async function sameFolder(a: string, b: string, real?: (p: string) => Promise<string>): Promise<boolean> {
+  if (samePath(a, b)) return true;
+  if (!real) return false;
+  try { return samePath(await real(a), await real(b)); } catch { return false; }
+}
 
 /**
  * Asks the editor's git whether a file is ignored. Only the repository the extension found for the file (`root`) can say:
  * no repository (git missing or switched off, or a subfolder of a repository is open and its parent was never opened),
  * one with another top folder (a parent repository that has not read this one's .gitignore), or an error is `unknown`.
  */
-export async function ignoreAnswer(repo: { root: string; checkIgnore?(paths: string[]): Promise<Set<string>> } | null | undefined, root: string, file: string): Promise<IgnoreAnswer> {
+export async function ignoreAnswer(repo: { root: string; checkIgnore?(paths: string[]): Promise<Set<string>> } | null | undefined, root: string, file: string, real?: (p: string) => Promise<string>): Promise<IgnoreAnswer> {
   try {
-    if (!repo?.checkIgnore || !samePath(repo.root, root)) return "unknown";
+    if (!repo?.checkIgnore || !(await sameFolder(repo.root, root, real))) return "unknown";
     return (await repo.checkIgnore([file])).size > 0 ? "ignored" : "not_ignored";
   } catch { return "unknown"; }
 }

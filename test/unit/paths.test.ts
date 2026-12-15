@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { batches, ignoreAnswer, inNestedRepository, packagesMayGo, savedText, isRepositoryPath, isScannableName, isSecretFileName, skipReason } from "../../src/core/paths.ts";
+import { batches, ignoreAnswer, sameFolder, inNestedRepository, packagesMayGo, savedText, isRepositoryPath, isScannableName, isSecretFileName, skipReason } from "../../src/core/paths.ts";
 
 describe("files that are secrets by name are never read", () => {
   for (const n of [".env", ".env.local", "prod.env", ".envrc", "server.pem", "id_rsa", "a/b/key.p12", ".npmrc", "kubeconfig", "dev.kubeconfig", "service-account-prod.json", "terraform.tfstate", "prod.tfvars", "credentials.json", "secrets.yaml", "x.secret"]) {
@@ -76,6 +76,25 @@ describe("whether git ignores a file", () => {
     // The git it has opened is another repository (a parent that never read this one's .gitignore).
     assert.equal(await ignoreAnswer(repo(false, "/w"), "/w/repo", "/w/repo/svc/local.yaml"), "unknown");
     assert.equal(await ignoreAnswer({ root: "/w/repo", checkIgnore: async () => { throw new Error("git failed"); } }, "/w/repo", "/w/repo/a.ts"), "unknown");
+  });
+  it("is git's answer when the folder was opened through a symbolic link or junction to git's folder", async () => {
+    const real = async (p: string) => p.replace(/^\/link\//, "/real/");
+    assert.equal(await ignoreAnswer(repo(true, "/real/repo"), "/link/repo", "/link/repo/a.env.yaml", real), "ignored");
+    assert.equal(await ignoreAnswer(repo(false, "C:\\real\\repo"), "c:/real/repo/", "c:/real/repo/a.ts"), "not_ignored", "one folder in two spellings");
+    assert.equal(await ignoreAnswer(repo(false, "/real/other"), "/link/repo", "/link/repo/a.ts", real), "unknown", "the real folders differ");
+    assert.equal(await ignoreAnswer(repo(false, "/real/repo"), "/link/repo", "/link/repo/a.ts", async () => { throw new Error("gone"); }), "unknown");
+    assert.equal(await ignoreAnswer(repo(false, "/real/repo"), "/link/repo", "/link/repo/a.ts"), "unknown", "without a way to resolve links");
+  });
+  it("compares real folders on disk, through a real link", async (t) => {
+    const { mkdtempSync, mkdirSync, symlinkSync, promises } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { tmpdir } = await import("node:os");
+    const dir = mkdtempSync(join(tmpdir(), "valystrum-link-"));
+    mkdirSync(join(dir, "repo"));
+    try { symlinkSync(join(dir, "repo"), join(dir, "link"), process.platform === "win32" ? "junction" : "dir"); } catch { t.skip("no links on this file system"); return; }
+    assert.equal(await sameFolder(join(dir, "link"), join(dir, "repo"), (p) => promises.realpath(p)), true);
+    assert.equal(await sameFolder(join(dir, "link"), dir, (p) => promises.realpath(p)), false);
+    await promises.rm(dir, { recursive: true, force: true });
   });
 });
 
