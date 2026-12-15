@@ -24,7 +24,7 @@ Each is pinned to an exact version in `package.json`, and `package-lock.json` is
 
 | Tool | Version | Licence | Used for |
 |---|---|---|---|
-| ovsx | 1.5.0 | EPL-2.0 | Publishing to Open VSX (run with `npx`, never installed in the project, never bundled) |
+| ovsx | 1.5.0 | EPL-2.0 | Publishing to Open VSX (a locked dev dependency, run only in the approved publish job, never bundled) |
 
 ## Transitive packages
 
