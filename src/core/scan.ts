@@ -31,6 +31,8 @@ export interface ScanDeps {
   onResults(files: FileResult[], rulesets: IdeScan["rulesets"]): void;
   /** Files the engine could not read to the end: shown as not checked, never as clean. */
   onUnread?(paths: string[]): void;
+  /** Whether a queued file may still be sent, asked in the moment before it is: a person may have excluded its folder since. */
+  allow?(path: string): boolean;
   debounceMs?: number;
   /** The wait before retry `attempt`, at least `retryAfterSec`. Default: 2 s doubling to 60 s with jitter. */
   backoff?: (attempt: number, retryAfterSec: number) => number;
@@ -96,6 +98,8 @@ export class ScanController {
     if (this.disposed || this.inflight || this.pending.size === 0) return;
     const target = this.d.target();
     if (!target) { this.pending.clear(); this.d.onState({ kind: "idle" }); return; }
+    for (const p of [...this.pending.keys()]) if (this.d.allow && !this.d.allow(p)) this.pending.delete(p);
+    if (this.pending.size === 0) { this.d.onState({ kind: "idle" }); return; }
 
     const take = [...this.pending].slice(0, LIMITS.files);
     for (const [p] of take) this.pending.delete(p);

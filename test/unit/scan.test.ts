@@ -9,7 +9,7 @@ const finding = { kind: "sast", ruleId: "r", title: "t", message: "m", severity:
 const answer = (paths: string[], over: Partial<IdeScan> = {}): ApiResult<IdeScan> => ({ ok: true, data: { status: "ok", files: paths.map((p) => ({ path: p, scanned: true, cached: false, findings: [finding] })), rulesets: {}, ...over } });
 const failure = (kind: Failure["kind"], more: Partial<Failure> = {}): ApiResult<IdeScan> => ({ ok: false, failure: { kind, message: kind, ...more } });
 
-function rig(handler: (body: ScanRequest, signal: AbortSignal, n: number) => Promise<ApiResult<IdeScan>> | ApiResult<IdeScan>, opts: { target?: { repo: string; branch: string | null } | null; maxAttempts?: number } = {}) {
+function rig(handler: (body: ScanRequest, signal: AbortSignal, n: number) => Promise<ApiResult<IdeScan>> | ApiResult<IdeScan>, opts: { target?: { repo: string; branch: string | null } | null; maxAttempts?: number; allow?: (path: string) => boolean } = {}) {
   const calls: ScanRequest[] = [];
   const states: ScanState[] = [];
   const results: FileResult[][] = [];
@@ -23,6 +23,7 @@ function rig(handler: (body: ScanRequest, signal: AbortSignal, n: number) => Pro
     debounceMs: 20,
     backoff: (a, s) => { backoffs.push([a, s]); return 15; },
     maxAttempts: opts.maxAttempts,
+    allow: opts.allow,
   });
   return { c, calls, states, results, backoffs };
 }
@@ -175,6 +176,41 @@ describe("a refusal stops the queue and is not retried", () => {
       r.c.dispose();
     });
   }
+});
+
+describe("a file the person stopped", () => {
+  it("is asked about again in the moment before it is sent, and left out when it may no longer go", async () => {
+    let excluded = false;
+    const r = rig((b) => answer(b.files.map((f) => f.path)), { allow: (p) => !(excluded && p.startsWith("private/")) });
+    r.c.enqueue("private/a.ts", "SECRET");
+    r.c.enqueue("b.ts", "b");
+    excluded = true; // the folder is excluded during the pause
+    await until(() => r.calls.length === 1);
+    assert.deepEqual(r.calls[0]!.files.map((f) => f.path), ["b.ts"]);
+    r.c.dispose();
+  });
+
+  it("waiting after a busy answer is not sent once it may no longer go", async () => {
+    let allowed = true;
+    const r = rig(() => failure("rate_limited", { retryAfterSec: 1 }), { allow: () => allowed });
+    r.c.enqueueNow([{ path: "a.ts", content: "a" }]);
+    await until(() => r.calls.length === 1 && r.states.at(-1)?.kind === "delayed");
+    allowed = false;
+    await new Promise((x) => setTimeout(x, 80));
+    assert.equal(r.calls.length, 1, "nothing more was sent");
+    assert.equal(r.states.at(-1)?.kind, "idle");
+    r.c.dispose();
+  });
+
+  it("is never sent once the queue is cleared, also when it waited after a busy answer", async () => {
+    const r = rig(() => failure("rate_limited", { retryAfterSec: 1 }));
+    r.c.enqueueNow([{ path: "a.ts", content: "a" }]);
+    await until(() => r.calls.length === 1 && r.states.at(-1)?.kind === "delayed");
+    r.c.clear(); // checking on save switched off
+    await new Promise((x) => setTimeout(x, 80));
+    assert.equal(r.calls.length, 1);
+    r.c.dispose();
+  });
 });
 
 describe("clearing", () => {

@@ -19,6 +19,7 @@ pre-release, one with an even minor number as a release.
 - Signing in again without signing out first (another account or organisation) ends the previous connection on the server and clears everything of it from the editor before the new one is read.
 - The offline copy of findings is tied to the sign-in it was read under: another account or organisation never sees it, also when its own read is refused or Valystrum cannot be reached. Sign out drops the copies of every folder of the workspace, and a workspace opened while signed out drops what is left. A copy made by 0.1.1 is not shown.
 - Scan changed files sends each file as it is saved on disk, never text that was typed and not saved; only Scan this file sends the editor's unsaved text. A file saved while you keep typing is sent as it was saved.
+- A file waiting to be sent (in the pause after a save, or after a busy or unreachable Valystrum) is no longer sent once you switch checking on save off or exclude its folder: switching off empties the queue, and each file is checked again in the moment before it is sent.
 
 ## 0.1.1 (2026-12-15)
 

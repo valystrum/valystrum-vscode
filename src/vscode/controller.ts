@@ -12,7 +12,7 @@ import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
 import { isManifest, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
-import { savedText, skipReason } from "../core/paths.ts";
+import { inExcludedFolder, savedText, skipReason } from "../core/paths.ts";
 import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
 import { credentialsSentence } from "../core/repo.ts";
 import { RepoController } from "../core/repo-controller.ts";
@@ -201,6 +201,8 @@ export class Controller implements vscode.Disposable {
       await this.onSecretsChanged();
       await this.syncFolders();
     } else {
+      // Checking on save switched off: what waits to be sent (after a pause, or a busy server) is not sent.
+      if (before.scanOnSave && !this.settings.scanOnSave) for (const f of this.folders.values()) f.scan.clear();
       this.scheduleRender();
       for (const e of vscode.window.visibleTextEditors) void this.checkPackagesOf(e.document);
     }
@@ -270,6 +272,7 @@ export class Controller implements vscode.Disposable {
       onState: (s) => { fstate.scanState = s; if (s.kind === "blocked") this.blocked(s.failure); this.changed(); },
       onResults: (files) => repo.applyPreview(files),
       onUnread: (paths) => repo.markUnread(paths),
+      allow: (path) => vscode.workspace.isTrusted && this.signedIn && !inExcludedFolder(path, this.settings.excludedFolders),
     });
     const fstate: FolderState = { folder, git: null, repo, scan, requests, inventory, crypto, scanState: { kind: "idle" }, shown: new Set(), lastRead: 0, gitUnknown: false };
     this.folders.set(key, fstate);
