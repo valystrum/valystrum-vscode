@@ -65,6 +65,8 @@ There is no telemetry. The extension sends nothing anywhere except to your own V
 | `valystrum.excludedFolders` | `node_modules`, `dist`, `build`, `out`, `vendor`, `coverage`, `.git`, `.venv`, `venv`, `target` | Folder names whose files are never sent. |
 | `valystrum.checkPackages` | on | Underline vulnerable packages. |
 
+A repository's own settings (`.vscode/settings.json`) can ask for less to be sent or more to be shown: switch checking off, add excluded folders, or show a lower severity. They never switch sending back on, take a folder off your list or hide findings you show.
+
 ## Limits
 
 - Five files at a time, 512,000 bytes each, 2 MB a request, 500 packages a request. A manifest with more than 2,000 packages is checked up to 2,000, and says so.
