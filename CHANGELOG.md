@@ -13,6 +13,8 @@ pre-release, one with an even minor number as a release.
 - A `yarn.lock` dependency installed from an address no longer sends part of that address (and a token in it) as its name: the name ends at its first `@`, and a package name that is not of its ecosystem's form is never sent.
 - Signing out while the access token is being renewed no longer leaves you signed in: sign-out waits for the renewal and ends the token the server holds now, and a renewal that answers after a sign-out stores nothing and ends the grant it was given.
 - One failed renewal of the access token (a 5xx answer, for example while the platform restarts) no longer signs you out: it is read as Valystrum not being reachable, and the renewal is tried again.
+- After a change of the server address, a request that was made for the old address (a dialog still open) never carries the new server's token: each session store belongs to the address it was made for.
+- Sign out after a change of the server address ends the connection on the server it was made for, and drops every offline copy of findings the workspace keeps.
 
 ## 0.1.1 (2026-12-15)
 

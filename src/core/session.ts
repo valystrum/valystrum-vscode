@@ -18,9 +18,25 @@ export interface StoredSession {
 }
 
 export interface SessionStore {
+  /** The session made for the server this store belongs to, or null. */
   read(): Promise<StoredSession | null>;
+  /** The stored session whatever server it was made for, so sign-out can end it there. Without it, `read`. */
+  readAny?(): Promise<StoredSession | null>;
   write(s: StoredSession): Promise<void>;
   clear(): Promise<void>;
+}
+
+/**
+ * A stored session read back: null when it is damaged, or when it was made for another server than `baseUrl` (a token is
+ * never sent to another address; null is no usable address). Without `baseUrl`, whichever server it was made for.
+ */
+export function parseSession(raw: string | undefined, baseUrl?: string | null): StoredSession | null {
+  if (!raw) return null;
+  try {
+    const s = JSON.parse(raw) as StoredSession;
+    const ok = typeof s.baseUrl === "string" && typeof s.clientId === "string" && typeof s.tokens?.accessToken === "string" && typeof s.tokens.refreshToken === "string" && typeof s.tokens.accessExpiresAt === "number";
+    return ok && (baseUrl === undefined || s.baseUrl === baseUrl) ? s : null;
+  } catch { return null; }
 }
 
 export interface RefreshLock { run<T>(fn: () => Promise<T>): Promise<T> }
@@ -76,11 +92,12 @@ export class SessionManager {
 
   /**
    * Ends the grant on the server (best effort) and forgets the tokens. It runs under the renewal lock, so a renewal under
-   * way finishes first and the token that is ended is the live one, not one the renewal has just replaced.
+   * way finishes first and the token that is ended is the live one, not one the renewal has just replaced. A session made
+   * for another server (the address was changed since) is ended at its own address.
    */
   async signOut(): Promise<void> {
     await this.deps.lock.run(async () => {
-      const s = await this.deps.store.read();
+      const s = await (this.deps.store.readAny?.() ?? this.deps.store.read());
       if (s) await this.revoke(s, s.tokens.refreshToken);
       await this.deps.store.clear();
     });

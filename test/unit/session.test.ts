@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { SessionManager, type StoredSession } from "../../src/core/session.ts";
+import { parseSession, SessionManager, type StoredSession } from "../../src/core/session.ts";
+import { IdeApi } from "../../src/core/api.ts";
 import { mockHttp, reply, until } from "./helpers.ts";
 
 const BASE = "https://app.example.test";
@@ -119,6 +120,32 @@ describe("the session", () => {
     assert.equal(t.stored, null);
     assert.deepEqual(t.http.calls.filter((c) => c.url.endsWith("/revoke")).map((c) => new URLSearchParams(c.body!).get("token")), ["vsir_2"]);
     assert.deepEqual(t.events, [], "the person signed out: no 'connection ended' notice");
+  });
+
+  it("a store made for one server never hands out another server's session, whatever the setting says later", async () => {
+    const raw = JSON.stringify({ ...session(), baseUrl: "https://new.test", tokens: { accessToken: "NEW", refreshToken: "vsir_new", accessExpiresAt: Date.now() + 600_000 } });
+    assert.equal(parseSession(raw, BASE), null);
+    assert.equal(parseSession(raw, null), null, "no usable address: no session");
+    assert.equal(parseSession(raw)?.tokens.accessToken, "NEW", "sign-out reads it whatever the address");
+    for (const bad of [undefined, "", "null", "{", JSON.stringify({ baseUrl: BASE })]) assert.equal(parseSession(bad, BASE), null);
+    // A request made for the old server (a dialog opened before the change) while the new server's session is stored.
+    const http = mockHttp(() => reply(200, { ok: true, data: {} }));
+    const sm = new SessionManager({ http, store: { read: async () => parseSession(raw, BASE), write: async () => {}, clear: async () => {} }, lock: { run: (fn) => fn() } });
+    const r = await new IdeApi({ baseUrl: BASE, http, session: sm, clientVersion: "0.1.2" }).askToClose({ remote: "https://github.com/a/b" }, { findingId: "f", kind: "false_positive", reason: "r" });
+    assert.equal(r.ok ? "sent" : r.failure.kind, "signed_out");
+    assert.equal(http.calls.length, 0, "no request, so the new token went nowhere");
+  });
+
+  it("signing out after the address changed ends the session at the address it was made for", async () => {
+    let stored: StoredSession | null = { ...session(), baseUrl: "https://old.test" };
+    const http = mockHttp(() => reply(200, ""));
+    const sm = new SessionManager({
+      http, lock: { run: (fn) => fn() },
+      store: { read: async () => (stored?.baseUrl === BASE ? stored : null), readAny: async () => stored, write: async () => {}, clear: async () => { stored = null; } },
+    });
+    await sm.signOut();
+    assert.deepEqual(http.calls.map((c) => c.url), ["https://old.test/api/oauth/revoke"]);
+    assert.equal(stored, null);
   });
 
   it("is signed out when nothing is stored", async () => {

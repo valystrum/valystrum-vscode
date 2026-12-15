@@ -128,7 +128,7 @@ export class Controller implements vscode.Disposable {
   constructor(context: vscode.ExtensionContext, http: Http = fetchHttp) {
     this.context = context;
     this.http = http;
-    this.store = new SecretSessionStore(context.secrets, () => this.settings.baseUrl);
+    this.store = new SecretSessionStore(context.secrets, this.settings.baseUrl);
     this.status = new StatusView(this);
     this.tree = new FindingsTree(this);
     this.bom = new BomTree(this);
@@ -175,7 +175,7 @@ export class Controller implements vscode.Disposable {
     this.adviceBook = null;
     this.organisation = null;
     // Made before the check of the address: sign-out works without a usable one.
-    this.store = new SecretSessionStore(this.context.secrets, () => this.settings.baseUrl);
+    this.store = new SecretSessionStore(this.context.secrets, base);
     this.session = new SessionManager({
       http: this.http,
       store: this.store,
@@ -335,12 +335,18 @@ export class Controller implements vscode.Disposable {
   private clearAll(): void {
     this.organisation = null;
     this.api?.forgetSession();
-    for (const f of this.folders.values()) { f.scan.clear(); f.repo.reset(); f.requests.reset(); f.inventory.reset(); f.crypto.reset(); void this.context.workspaceState.update(`valystrum.snapshot:${f.folder.uri.toString()}`, undefined); }
+    for (const f of this.folders.values()) { f.scan.clear(); f.repo.reset(); f.requests.reset(); f.inventory.reset(); f.crypto.reset(); }
+    this.dropSnapshots();
     this.diagnostics.clear();
     this.packageDiagnostics.clear();
     this.packages?.forget();
     this.adviceBook?.forget();
     this.problem = null;
+  }
+
+  /** Every offline copy of findings this workspace keeps, for a folder that is open now or not. */
+  private dropSnapshots(): void {
+    for (const k of this.context.workspaceState.keys()) if (k.startsWith("valystrum.snapshot:")) void this.context.workspaceState.update(k, undefined);
   }
 
   folderOf(uri: vscode.Uri): { f: FolderState; rel: string } | null {
@@ -383,6 +389,8 @@ export class Controller implements vscode.Disposable {
   async signOut(): Promise<void> {
     this.signingIn?.cancel();
     await this.session.signOut();
+    // Signed in at an address that has since changed, this window counted as signed out: its copies go all the same.
+    this.dropSnapshots();
     await this.onSecretsChanged();
   }
 
