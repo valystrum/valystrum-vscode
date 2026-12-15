@@ -102,6 +102,8 @@ const field = (json: unknown, k: string): string | undefined => {
 
 function oauthError(status: number, json: unknown, retryAfterSec: number): OAuthFailure {
   if (status === 429) return { kind: "rate_limited", retryAfterSec };
+  // A 5xx (a restart, a proxy in between) says nothing about the grant: it is a server that cannot be reached now.
+  if (status >= 500) return { kind: "unreachable", reason: "network" };
   const error = field(json, "error") ?? "";
   if (error === "invalid_grant") return { kind: "invalid_grant" };
   if (error === "invalid_client") return { kind: "invalid_client" };

@@ -12,6 +12,7 @@ pre-release, one with an even minor number as a release.
 - One very long line in a `package.json`, `.csproj`, `pnpm-lock.yaml` or `composer.lock`, or in `.git/config`, no longer freezes the editor's extensions: the readers take time in proportion to the file, and a manifest line over 2,000 characters is left out. A `.csproj` tag is read whatever the order of `Include` and `Version`.
 - A `yarn.lock` dependency installed from an address no longer sends part of that address (and a token in it) as its name: the name ends at its first `@`, and a package name that is not of its ecosystem's form is never sent.
 - Signing out while the access token is being renewed no longer leaves you signed in: sign-out waits for the renewal and ends the token the server holds now, and a renewal that answers after a sign-out stores nothing and ends the grant it was given.
+- One failed renewal of the access token (a 5xx answer, for example while the platform restarts) no longer signs you out: it is read as Valystrum not being reachable, and the renewal is tried again.
 
 ## 0.1.1 (2026-12-15)
 

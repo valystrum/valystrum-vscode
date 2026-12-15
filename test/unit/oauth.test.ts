@@ -94,6 +94,11 @@ describe("tokens", () => {
     assert.deepEqual((await refreshTokens(mockHttp(() => reply(200, { access_token: "x" })), { baseUrl: BASE, clientId: "c", refreshToken: "r" })), { ok: false, failure: { kind: "bad_answer" } });
     assert.deepEqual((await refreshTokens(mockHttp(() => reply(200, "<html>")), { baseUrl: BASE, clientId: "c", refreshToken: "r" })), { ok: false, failure: { kind: "bad_answer" } });
   });
+  it("reads any 5xx as a server that cannot be reached, never as an ended grant", async () => {
+    for (const r of [reply(502, "<html>Bad gateway</html>"), reply(503, { error: "temporarily_unavailable" }), reply(500, { error: "invalid_grant" })]) {
+      assert.deepEqual(await refreshTokens(mockHttp(() => r), { baseUrl: BASE, clientId: "c", refreshToken: "r" }), { ok: false, failure: { kind: "unreachable", reason: "network" } });
+    }
+  });
   it("revokes by token and client id", async () => {
     const http = mockHttp(() => reply(200, ""));
     assert.equal(await revokeToken(http, { baseUrl: BASE, clientId: "c", token: "vsir_x" }), true);

@@ -91,6 +91,10 @@ describe("the session", () => {
     const down = make(session({ accessExpiresAt: 0 }), () => { throw new Error("x"); });
     assert.deepEqual(await down.sm.token(), { ok: false, reason: "unreachable" });
     assert.ok(down.stored);
+    const restarting = make(session({ accessExpiresAt: 0 }), () => reply(502, "<html>Bad gateway</html>"));
+    assert.deepEqual(await restarting.sm.token(), { ok: false, reason: "unreachable" });
+    assert.ok(restarting.stored, "one 502 while the platform restarts does not sign the person out");
+    assert.deepEqual(restarting.events, []);
     const busy = make(session({ accessExpiresAt: 0 }), () => reply(429, {}, { "retry-after": "12" }));
     assert.deepEqual(await busy.sm.token(), { ok: false, reason: "rate_limited", retryAfterSec: 12 });
     assert.ok(busy.stored);
