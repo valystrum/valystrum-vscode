@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { ignoreAnswer, type IgnoreAnswer } from "../core/paths.ts";
+import { ignoreAnswer, samePath, type IgnoreAnswer } from "../core/paths.ts";
 import { chooseRemote, parseGitConfig, parseHead } from "../core/repo.ts";
 import type { RepoSource } from "../core/repo-controller.ts";
 
@@ -78,6 +78,7 @@ interface GitRepository {
   rootUri: vscode.Uri;
   state: { workingTreeChanges: Array<{ uri: vscode.Uri }>; indexChanges: Array<{ uri: vscode.Uri }> };
   checkIgnore?(paths: string[]): Promise<Set<string>>;
+  show?(ref: string, path: string): Promise<string>;
 }
 interface GitApi { getRepository(uri: vscode.Uri): GitRepository | null }
 
@@ -96,6 +97,15 @@ export async function isIgnored(file: vscode.Uri, root: vscode.Uri): Promise<Ign
     const repo = (await gitApi())?.getRepository(file);
     return await ignoreAnswer(repo && { root: repo.rootUri.path, checkIgnore: repo.checkIgnore?.bind(repo) }, root.path, file.fsPath);
   } catch { return "unknown"; }
+}
+
+/** A file's text in a commit of the repository at `root`; null when the editor's git cannot say (no such commit here). */
+export async function textAt(root: vscode.Uri, commit: string, rel: string): Promise<string | null> {
+  try {
+    const repo = (await gitApi())?.getRepository(root);
+    if (!repo?.show || !samePath(repo.rootUri.path, root.path)) return null;
+    return await repo.show(commit, fromRelative(root, rel).fsPath);
+  } catch { return null; }
 }
 
 /** The files git says are changed (staged or not) in the repository of `folder`; null when the git extension is not available. */

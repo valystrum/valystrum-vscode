@@ -20,7 +20,8 @@ export type ScanState =
   /** The server said this editor cannot scan (signed out, update needed, switched off): nothing is retried. */
   | { kind: "blocked"; failure: Failure };
 
-export interface FileResult { path: string; cached: boolean; findings: IdePreviewFinding[] }
+/** One checked file: `content` is the text that was sent, so a finding's line can be read. */
+export interface FileResult { path: string; cached: boolean; findings: IdePreviewFinding[]; content?: string }
 
 export interface ScanDeps {
   scan(body: ScanRequest, signal: AbortSignal): Promise<ApiResult<IdeScan>>;
@@ -150,7 +151,7 @@ export class ScanController {
     const data = r.data;
     const answered = data.files.filter((f) => f.scanned);
     const unread = data.files.filter((f) => !f.scanned).map((f) => f.path);
-    if (answered.length) this.d.onResults(answered.map((f) => ({ path: f.path, cached: f.cached, findings: f.findings })), data.rulesets);
+    if (answered.length) this.d.onResults(answered.map((f) => ({ path: f.path, cached: f.cached, findings: f.findings, content: batch.contents.get(f.path) })), data.rulesets);
 
     if (data.status === "ok") {
       this.attempt = 0;

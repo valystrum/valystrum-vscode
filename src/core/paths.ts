@@ -86,7 +86,7 @@ export async function savedText(open: { isDirty: boolean; getText(): string } | 
 /** What git says of a file. `unknown` (no repository to ask) is never read as "not ignored": such a file is not sent. */
 export type IgnoreAnswer = "ignored" | "not_ignored" | "unknown";
 
-const samePath = (a: string, b: string) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
+export const samePath = (a: string, b: string) => a.replace(/\/+$/, "").toLowerCase() === b.replace(/\/+$/, "").toLowerCase();
 
 /**
  * Asks the editor's git whether a file is ignored. Only the repository the extension found for the file (`root`) can say:

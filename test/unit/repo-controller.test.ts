@@ -60,7 +60,7 @@ describe("finding the repository", () => {
     let known = true;
     const r = rig(() => (known ? okR(data()) : fail("unknown_repository")));
     await r.c.setSource({ remote: "https://git.test/acme/web", branch: "main" });
-    r.c.applyPreview([{ path: "a.ts", cached: false, findings: [{ kind: "sast", ruleId: "r1", title: "T", message: "", severity: "high", line: 7, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null }] }]);
+    await r.c.applyPreview([{ path: "a.ts", cached: false, findings: [{ kind: "sast", ruleId: "r1", title: "T", message: "", severity: "high", line: 7, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null }] }]);
     assert.equal(r.c.all().length, 2);
     known = false;
     await r.c.refresh();
@@ -100,13 +100,13 @@ describe("what it shows", () => {
     assert.deepEqual(r.c.files("high"), ["a.ts"]);
   });
   it("replaces a file's findings with its preview, and keeps the others", async () => {
-    const r = rig(() => okR(data()));
+    const r = rig(() => okR(data()), null, { earlierText: async () => "a\nb\ndanger(x);\n" });
     await r.c.setSource({ remote: "https://git.test/a/b", branch: null });
-    r.c.applyPreview([{ path: "a.ts", cached: false, findings: [{ kind: "sast", ruleId: "r1", title: "T", message: "", severity: "high", line: 7, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null }] }]);
+    await r.c.applyPreview([{ path: "a.ts", cached: false, content: "1\n2\n3\n4\n5\n6\ndanger(x);\n", findings: [{ kind: "sast", ruleId: "r1", title: "T", message: "", severity: "high", line: 7, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null }] }]);
     assert.equal(r.c.forFile("a.ts")[0]!.line, 7);
     assert.equal(r.c.forFile("a.ts")[0]!.register?.id, "f1", "the platform's context follows the finding");
     assert.equal(r.c.forFile("b.ts", "low").length, 1);
-    r.c.applyPreview([{ path: "a.ts", cached: false, findings: [] }]);
+    await r.c.applyPreview([{ path: "a.ts", cached: false, findings: [] }]);
     assert.deepEqual(r.c.forFile("a.ts"), [], "a clean preview clears the file (CI closes the finding)");
   });
   it("marks a file the engine could not read as not checked, until it is checked", async () => {
@@ -114,7 +114,7 @@ describe("what it shows", () => {
     await r.c.setSource({ remote: "https://git.test/a/b", branch: null });
     r.c.markUnread(["a.ts"]);
     assert.equal(r.c.isUnread("a.ts"), true);
-    r.c.applyPreview([{ path: "a.ts", cached: false, findings: [] }]);
+    await r.c.applyPreview([{ path: "a.ts", cached: false, findings: [] }]);
     assert.equal(r.c.isUnread("a.ts"), false);
   });
   it("moves findings with the edits to the file", async () => {
@@ -227,8 +227,8 @@ describe("a path from the server that is not inside the repository", () => {
     const r = rig(() => okR(data([])));
     await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
     const p = { kind: "sast" as const, ruleId: "r1", title: "T", message: "", severity: "high", line: 2, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null };
-    r.c.applyPreview([{ path: "../other/a.ts", cached: false, findings: [p, p] }, { path: "a.ts", cached: false, findings: [p] }]);
-    r.c.applyPreview([{ path: "../other/a.ts", cached: false, findings: [p, p] }]);
+    await r.c.applyPreview([{ path: "../other/a.ts", cached: false, findings: [p, p] }, { path: "a.ts", cached: false, findings: [p] }]);
+    await r.c.applyPreview([{ path: "../other/a.ts", cached: false, findings: [p, p] }]);
     assert.deepEqual(r.c.files(), ["a.ts"]);
     assert.equal(r.c.leftOut, 2, "the same file answered twice is counted once");
   });
@@ -239,5 +239,48 @@ describe("a path from the server that is not inside the repository", () => {
     assert.equal(r.c.leftOut, 1);
     await r.c.setSource({ remote: "https://git.test/a/c", branch: "main" });
     assert.equal(r.c.leftOut, 0);
+  });
+});
+
+describe("matching a saved file's findings to CI's by the line's text", () => {
+  const pf = (line: number) => ({ kind: "sast" as const, ruleId: "r1", title: "T", message: "", severity: "high", line, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null });
+  const accepted = { ...site("a.ts", 3), finding: { ...row, status: "accepted_risk" } };
+  it("reads the file at the commit CI scanned, at CI's own line also after the editor moved the finding", async () => {
+    const asked: string[] = [];
+    const r = rig(() => okR(data([accepted])), null, { earlierText: async (commit, path) => { asked.push(`${commit}:${path}`); return "a\nb\ndanger(x);"; } });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    r.c.applyEdit("a.ts", { startLine: 1, startChar: 0, endLine: 1, endChar: 0, text: "x\n" });
+    await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(x);", findings: [pf(4)] }]);
+    assert.deepEqual(asked, ["abc1234567:a.ts"]);
+    assert.equal(r.c.all().length, 0, "the moved line keeps its accepted risk");
+    await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(y);", findings: [pf(4)] }]);
+    assert.equal(r.c.all().length, 1, "the changed line comes back as new");
+  });
+  it("matches nothing when git cannot read the commit", async () => {
+    const r = rig(() => okR(data([accepted])), null, { earlierText: async () => null });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    await r.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\ndanger(x);", findings: [pf(3)] }]);
+    assert.equal(r.c.all().length, 1);
+  });
+  it("applies previews in the order they came, and drops one that waited past a change of repository", async () => {
+    let release!: () => void;
+    const slow = new Promise<void>((res) => { release = res; });
+    let n = 0;
+    const r = rig(() => okR(data([accepted])), null, { earlierText: async () => { if (n++ === 0) await slow; return "a\nb\ndanger(x);"; } });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    const first = r.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\ndanger(x);", findings: [pf(3), pf(3)] }]);
+    const second = r.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\ndanger(x);", findings: [] }]);
+    release();
+    await Promise.all([first, second]);
+    assert.equal(r.c.all("low", true).length, 0, "the newer, clean answer is the one shown");
+    let hold!: () => void;
+    const r2 = rig(() => okR(data([accepted])), null, { earlierText: () => new Promise((res) => { hold = () => res("a\nb\ndanger(x);"); }) });
+    await r2.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    const late = r2.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\nnew();", findings: [pf(3)] }]);
+    await until(() => hold !== undefined);
+    await r2.c.setSource({ remote: "https://git.test/a/c", branch: "main" });
+    hold();
+    await late;
+    assert.equal(r2.c.all().length, 0, "the answer for the old repository is not shown for the new one");
   });
 });

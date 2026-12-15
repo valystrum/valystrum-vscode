@@ -65,20 +65,51 @@ describe("findings from the last CI scan", () => {
 
 describe("re-anchoring by a preview scan", () => {
   const ci = ciFindings(data());
-  const p = (over: Partial<IdePreviewFinding> = {}): IdePreviewFinding => ({ kind: "sast", ruleId: "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection", title: "SQL injection", message: "", severity: "high", line: 14, endLine: 14, column: 1, endColumn: 9, cwe: "CWE-89", fix: "", suppressed: false, finding: null, ...over });
+  const RULE = "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection";
+  const p = (over: Partial<IdePreviewFinding> = {}): IdePreviewFinding => ({ kind: "sast", ruleId: RULE, title: "SQL injection", message: "", severity: "high", line: 14, endLine: 14, column: 1, endColumn: 9, cwe: "CWE-89", fix: "", suppressed: false, finding: null, ...over });
+  const SQL = '  db.query("SELECT * FROM t WHERE n = \'" + name + "\'");';
+  /** A file of `n` lines with the given text on the given (1-based) lines, and filler elsewhere. */
+  const file = (n: number, at: Record<number, string>) => Array.from({ length: n }, (_, i) => at[i + 1] ?? `const x${i + 1} = ${i + 1};`).join("\n");
+  /** CI's line text for each of its findings, by the line CI gave it. */
+  const earlierOf = (text: string) => (f: Finding) => text.split("\n")[f.line - 1];
+  const accepted = (line: number, id: string) => ({ ...ci[0]!, key: `ci:${RULE}:src/a.ts:${line}`, line, register: { ...ci[0]!.register!, id, number: Number(id.slice(1)), status: "accepted_risk" } });
 
-  it("moves a finding to where the saved file has it now and keeps the register's context", () => {
-    const [m] = previewFindings({ path: "src/a.ts", findings: [p()] }, 1000, false, ci, "abc1234def5678");
+  it("moves a finding to where the saved file has the same line now and keeps the register's context", () => {
+    const [m] = previewFindings({ path: "src/a.ts", findings: [p()], text: file(20, { 14: SQL }) }, 1000, false, ci, "abc1234def5678", earlierOf(file(20, { 10: SQL })));
     assert.equal(m!.line, 14);
     assert.equal(m!.register?.deadline, "2026-12-17T00:00:00Z");
     assert.equal(m!.register?.number, 12);
     assert.match(describeProvenance(m!.provenance), /saved file, CI scan commit abc1234/);
   });
-  it("matches the nearest of two findings of one rule, each CI row once", () => {
-    const two = [...ci, { ...ci[0]!, key: "x", line: 40, register: { ...ci[0]!.register!, id: "f2", number: 13 } }];
-    const out = previewFindings({ path: "src/a.ts", findings: [p({ line: 41 }), p({ line: 11 })] }, 1, false, two, null);
-    assert.equal(out[0]!.register?.number, 13);
-    assert.equal(out[1]!.register?.number, 12);
+  it("keeps an accepted risk on a moved line, also when it was indented, and brings a changed line back as new", () => {
+    const ci2 = [accepted(10, "f7")];
+    const before = earlierOf(file(20, { 10: SQL }));
+    const [moved] = previewFindings({ path: "src/a.ts", findings: [p({ line: 3 })], text: file(20, { 3: `    ${SQL.trim()}` }) }, 1, false, ci2, null, before);
+    assert.equal(moved!.register?.status, "accepted_risk");
+    assert.ok(isQuiet(moved!));
+    const [changed] = previewFindings({ path: "src/a.ts", findings: [p({ line: 10 })], text: file(20, { 10: SQL.replace("t WHERE", "users WHERE") }) }, 1, false, ci2, null, before);
+    assert.equal(changed!.register, null, "the same rule on the same line number, but another statement: new");
+    assert.ok(!isQuiet(changed!));
+  });
+  it("pairs identical lines one to one, nearest line first: a copy beyond what CI knew comes back as new", () => {
+    const ci2 = [accepted(10, "f7")];
+    const before = earlierOf(file(60, { 10: SQL }));
+    const out = previewFindings({ path: "src/a.ts", findings: [p({ line: 50 }), p({ line: 11 })], text: file(60, { 11: SQL, 50: SQL }) }, 1, false, ci2, null, before);
+    assert.equal(out[0]!.register, null, "the pasted copy far away is new");
+    assert.equal(out[1]!.register?.number, 7, "the line that moved by one keeps its accepted risk");
+    const two = [accepted(10, "f7"), accepted(40, "f8")];
+    const both = previewFindings({ path: "src/a.ts", findings: [p({ line: 42 }), p({ line: 12 })], text: file(60, { 12: SQL, 42: SQL }) }, 1, false, two, null, earlierOf(file(60, { 10: SQL, 40: SQL })));
+    assert.deepEqual(both.map((x) => x.register?.number), [8, 7]);
+  });
+  it("matches nothing when a text is missing: the saved text, or the line in the commit CI scanned", () => {
+    const [a] = previewFindings({ path: "src/a.ts", findings: [p({ line: 10 })] }, 1, false, [accepted(10, "f7")], null, earlierOf(file(20, { 10: SQL })));
+    assert.equal(a!.register, null);
+    const [b] = previewFindings({ path: "src/a.ts", findings: [p({ line: 10 })], text: file(20, { 10: SQL }) }, 1, false, [accepted(10, "f7")], null);
+    assert.equal(b!.register, null);
+  });
+  it("matches only the same rule", () => {
+    const [m] = previewFindings({ path: "src/a.ts", findings: [p({ ruleId: "other", line: 10 })], text: file(20, { 10: SQL }) }, 1, false, [accepted(10, "f7")], null, earlierOf(file(20, { 10: SQL })));
+    assert.equal(m!.register, null);
   });
   it("a finding CI does not know has the register row the preview gave, or none", () => {
     const [a] = previewFindings({ path: "src/other.ts", findings: [p({ finding: { id: "z", number: 5, status: "accepted_risk", url: "u" } })] }, 1, true, ci, null);

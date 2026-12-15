@@ -44,6 +44,8 @@ export interface RepoControllerDeps {
   session(): string | null;
   findings(ref: RepoRef, branch: string | null, etag: string | undefined, signal?: AbortSignal): Promise<ApiResult<IdeFindings>>;
   store: SnapshotStore;
+  /** A file's text in a commit (the editor's git), to match a saved file's findings to CI's by their line's text; null when git cannot say. */
+  earlierText?(commit: string, path: string): Promise<string | null>;
   onChange(): void;
   now?: () => number;
   backoff?: (attempt: number, retryAfterSec: number) => number;
@@ -66,6 +68,9 @@ export class RepoController {
   /** Findings the server gave a path that is not inside the repository: never shown or opened, only counted. */
   private leftOutCi = 0;
   private readonly leftOutPreviews = new Map<string, number>();
+  /** Previews are applied in the order they came, and one that waited past a change of repository is dropped. */
+  private previewing: Promise<void> = Promise.resolve();
+  private generation = 0;
   private inflight: AbortController | null = null;
   private timer: NodeJS.Timeout | undefined;
   private attempt = 0;
@@ -91,7 +96,7 @@ export class RepoController {
     const same = this.source && src && this.source.branch === src.branch && this.source.remote === src.remote;
     this.source = src;
     if (same) return;
-    this.name = null; this.etag = undefined; this.previews.clear(); this.leftOutPreviews.clear(); this.unreadFiles.clear();
+    this.name = null; this.etag = undefined; this.forgetPreviews();
     if (!src) { this.state = problem === "credentials" ? { kind: "remote_credentials" } : { kind: "no_remote" }; this.data = null; this.ci = []; this.d.onChange(); return; }
     const snap = this.d.store.load();
     const session = this.d.session();
@@ -132,7 +137,7 @@ export class RepoController {
   private failed(f: Failure): void {
     if (f.kind === "cancelled") return;
     if (f.kind === "unknown_repository") {
-      this.state = { kind: "unknown_repository" }; this.data = null; this.ci = []; this.name = null; this.previews.clear(); this.leftOutPreviews.clear(); this.unreadFiles.clear(); this.d.onChange(); return;
+      this.state = { kind: "unknown_repository" }; this.data = null; this.ci = []; this.name = null; this.forgetPreviews(); this.d.onChange(); return;
     }
     if (f.kind === "offline" || f.kind === "timeout" || f.kind === "unavailable" || f.kind === "rate_limited") {
       this.state = { kind: "offline", since: this.readAt, message: f.message };
@@ -182,14 +187,35 @@ export class RepoController {
   isUnread(path: string) { return this.unreadFiles.has(path); }
   unreadPaths(): string[] { return [...this.unreadFiles]; }
 
-  /** Preview results: they replace the CI findings of those files, matched by rule so the platform's context stays. */
-  applyPreview(files: Array<{ path: string; cached: boolean; findings: IdeScan["files"][number]["findings"] }>): void {
+  private forgetPreviews(): void { this.previews.clear(); this.leftOutPreviews.clear(); this.unreadFiles.clear(); this.generation++; }
+
+  /**
+   * Preview results: they replace the CI findings of those files, matched by rule and line text so the platform's context
+   * stays (model.ts: previewFindings). `content` is the text that was checked.
+   */
+  applyPreview(files: Array<{ path: string; cached: boolean; findings: IdeScan["files"][number]["findings"]; content?: string }>): Promise<void> {
+    return (this.previewing = this.previewing.then(() => this.preview(files)));
+  }
+
+  private async preview(files: Parameters<RepoController["applyPreview"]>[0]): Promise<void> {
     const at = this.now();
-    const ciCommit = this.data?.scan?.commitSha ?? null;
+    const gen = this.generation;
+    const ciCommit = this.data?.scan?.commitSha || null;
+    const earlier = new Map<string, string[]>();
+    for (const f of files) {
+      if (!ciCommit || !this.d.earlierText || !isRepositoryPath(f.path) || !this.ci.some((c) => c.file === f.path)) continue;
+      const text = await this.d.earlierText(ciCommit, f.path).catch(() => null);
+      if (text !== null) earlier.set(f.path, text.split(/\r?\n/));
+    }
+    if (this.disposed || gen !== this.generation) return;
+    // CI's own line of each finding (the editor moves `line` with edits), and only while the same commit is on screen.
+    const scanned = (this.data?.scan?.commitSha || null) === ciCommit && this.data ? new Map(ciFindings(this.data).map((c) => [c.key, c.line])) : new Map<string, number>();
     for (const f of files) {
       if (!isRepositoryPath(f.path)) { this.leftOutPreviews.set(f.path, f.findings.length); continue; }
       this.unreadFiles.delete(f.path);
-      this.previews.set(f.path, { at, findings: previewFindings({ path: f.path, findings: f.findings }, at, f.cached, this.ci, ciCommit) });
+      const lines = earlier.get(f.path);
+      const findings = previewFindings({ path: f.path, findings: f.findings, text: f.content }, at, f.cached, this.ci, ciCommit, (c) => lines?.[(scanned.get(c.key) ?? 0) - 1]);
+      this.previews.set(f.path, { at, findings });
     }
     this.d.onChange();
   }
@@ -208,7 +234,7 @@ export class RepoController {
   /** Forget everything (signed out). The stored snapshot is the caller's to delete. */
   reset(): void {
     this.inflight?.abort(); clearTimeout(this.timer);
-    this.data = null; this.ci = []; this.name = null; this.etag = undefined; this.readAt = null; this.previews.clear(); this.leftOutPreviews.clear(); this.unreadFiles.clear(); this.source = null; this.attempt = 0;
+    this.data = null; this.ci = []; this.name = null; this.etag = undefined; this.readAt = null; this.forgetPreviews(); this.source = null; this.attempt = 0;
     this.state = { kind: "loading" };
     this.d.onChange();
   }

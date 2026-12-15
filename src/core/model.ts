@@ -95,18 +95,29 @@ export const QUIET_STATUSES: readonly string[] = ["false_positive", "accepted_ri
 export const isQuiet = (f: Finding) => f.suppressed || (f.register !== null && QUIET_STATUSES.includes(f.register.status));
 
 /**
- * The preview of one file as findings. Each is matched to a finding CI already holds for the same rule in the same
- * file (nearest line first), so the platform's context (deadline, the reason for an accepted risk) comes with it and the
- * finding moves to where the saved file has it now. This is the re-anchoring of plan section 4, item 3.
+ * The preview of one file as findings. Each is matched to a finding CI already holds for the same rule in the same file
+ * whose line had the same text in the commit CI scanned (white space around it ignored), so the platform's context
+ * (deadline, the reason for an accepted risk) comes with it and the finding moves to where the saved file has it now: a
+ * moved line keeps its status, a changed line comes back as new. Identical lines are paired one to one, nearest line
+ * first; one more copy than CI knows comes back as new. Without both texts nothing is matched. This is the re-anchoring
+ * of plan section 4, item 3.
+ *
+ * `file.text` is the text that was checked; `earlier(f)` is the text of a CI finding's line in the commit CI scanned.
  */
-export function previewFindings(file: { path: string; findings: IdePreviewFinding[] }, at: number, cached: boolean, ci: Finding[], ciCommit: string | null): Finding[] {
+export function previewFindings(file: { path: string; findings: IdePreviewFinding[]; text?: string }, at: number, cached: boolean, ci: Finding[], ciCommit: string | null, earlier: (f: Finding) => string | undefined = () => undefined): Finding[] {
   const free = ci.filter((f) => f.file === file.path);
+  const now = file.text?.split(/\r?\n/);
+  const pairs: Array<{ i: number; f: Finding; d: number }> = [];
+  file.findings.forEach((p, i) => {
+    const t = now?.[p.line - 1]?.trim();
+    if (t !== undefined) for (const f of free) if (f.ruleId === p.ruleId && earlier(f)?.trim() === t) pairs.push({ i, f, d: Math.abs(f.line - p.line) });
+  });
+  const match = new Map<number, Finding>();
+  const used = new Set<Finding>();
+  for (const { i, f } of pairs.sort((a, b) => a.d - b.d)) if (!match.has(i) && !used.has(f)) { match.set(i, f); used.add(f); }
   const out: Finding[] = [];
-  for (const p of file.findings) {
-    let register: Register | null = null;
-    const same = free.filter((f) => f.ruleId === p.ruleId || (p.kind === "secret" && f.kind === "secret" && f.ruleId === p.ruleId));
-    const near = same.sort((a, b) => Math.abs(a.line - p.line) - Math.abs(b.line - p.line))[0];
-    if (near) { free.splice(free.indexOf(near), 1); register = near.register; }
+  for (const [i, p] of file.findings.entries()) {
+    let register: Register | null = match.get(i)?.register ?? null;
     if (!register && p.finding) register = { id: p.finding.id, number: p.finding.number, status: p.finding.status, reason: "", reviewAt: null, deadline: null, overdue: false, url: p.finding.url };
     out.push({
       key: `preview:${p.ruleId}:${file.path}:${p.line}`,

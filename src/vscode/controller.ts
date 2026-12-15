@@ -19,7 +19,7 @@ import { RepoController } from "../core/repo-controller.ts";
 import { ScanController, type ScanState } from "../core/scan.ts";
 import { SessionManager } from "../core/session.ts";
 import { CLIENT_KEY, signIn } from "./auth.ts";
-import { changedFiles, discoverGit, fromRelative, isIgnored, relativeTo, type GitInfo } from "./git.ts";
+import { changedFiles, discoverGit, fromRelative, isIgnored, relativeTo, textAt, type GitInfo } from "./git.ts";
 import { registerMcp, type McpRegistration } from "./mcp.ts";
 import { BomTree } from "./bom-tree.ts";
 import { showPage, type ExplainPanel } from "./explain-panel.ts";
@@ -260,6 +260,7 @@ export class Controller implements vscode.Disposable {
       baseUrl: this.settings.baseUrl!,
       session: () => this.sessionId,
       findings: (ref, branch, etag, signal) => api.findings(ref, branch, etag, signal),
+      earlierText: (commit, path) => textAt(fstate.git?.root ?? folder.uri, commit, path),
       store: {
         load: (): Snapshot | null => readSnapshot(this.context.workspaceState.get(snapKey)),
         save: (s) => { void this.context.workspaceState.update(snapKey, s); },
@@ -270,7 +271,7 @@ export class Controller implements vscode.Disposable {
       scan: (body, signal) => api.scan(body, signal),
       target: () => (this.signedIn ? repo.target : null),
       onState: (s) => { fstate.scanState = s; if (s.kind === "blocked") this.blocked(s.failure); this.changed(); },
-      onResults: (files) => repo.applyPreview(files),
+      onResults: (files) => { void repo.applyPreview(files); },
       onUnread: (paths) => repo.markUnread(paths),
       allow: (path) => vscode.workspace.isTrusted && this.signedIn && !inExcludedFolder(path, this.settings.excludedFolders),
     });
