@@ -728,7 +728,8 @@ export class Controller implements vscode.Disposable {
   private async checkPackagesOf(doc: vscode.TextDocument): Promise<void> {
     if (doc.uri.scheme !== "file" || !isManifest(doc.uri.path) || !this.packages) return;
     const key = doc.uri.toString();
-    if (!this.signedIn || !this.settings.checkPackages || !vscode.workspace.isTrusted) { this.packageDiagnostics.delete(doc.uri); return; }
+    // A folder whose remote carries credentials sends nothing at all (SECURITY.md), its package names included.
+    if (!this.signedIn || !this.settings.checkPackages || !vscode.workspace.isTrusted || this.folderOf(doc.uri)?.f.git?.remoteProblem) { this.packageDiagnostics.delete(doc.uri); return; }
     this.packageChecks.get(key)?.abort();
     clearTimeout(this.packageRetry.get(key));
     const ac = new AbortController();
