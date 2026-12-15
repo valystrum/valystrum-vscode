@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import { ownValue, restrictOnly } from "../../src/core/settings.ts";
 
-const mine = { scanOnSave: true, checkPackages: true, excludedFolders: ["node_modules", "private"], minimumSeverity: "low" };
+const mine = { scanOnSave: true, checkPackages: true, excludedFolders: ["node_modules", "private"], minimumSeverity: "low", showOnlyChangedLines: true };
 
 describe("a repository's own settings", () => {
   it("cannot turn sending back on after the developer switched it off", () => {
@@ -26,7 +26,12 @@ describe("a repository's own settings", () => {
   });
   it("leaves the developer's values as they are when the workspace says nothing", () => {
     assert.deepEqual(restrictOnly(mine, {}), mine);
-    assert.deepEqual(restrictOnly({}, {}), { scanOnSave: true, checkPackages: true, excludedFolders: [], minimumSeverity: "low" });
+    assert.deepEqual(restrictOnly({}, {}), { scanOnSave: true, checkPackages: true, excludedFolders: [], minimumSeverity: "low", showOnlyChangedLines: true });
+  });
+  it("can switch the changed-lines filter off to show every finding, never on to hide what the developer shows", () => {
+    assert.equal(restrictOnly(mine, { showOnlyChangedLines: false }).showOnlyChangedLines, false);
+    assert.equal(restrictOnly({ ...mine, showOnlyChangedLines: false }, { showOnlyChangedLines: true }).showOnlyChangedLines, false);
+    assert.equal(restrictOnly({ ...mine, showOnlyChangedLines: "no" }, {}).showOnlyChangedLines, true, "a value that is not false keeps the default");
   });
 });
 

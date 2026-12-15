@@ -1,6 +1,7 @@
 import * as vscode from "vscode";
 import { promises as fsp } from "node:fs";
 import { ignoreAnswer, sameFolder, type IgnoreAnswer } from "../core/paths.ts";
+import { branchChanges, isBranchName, type FileChange } from "../core/changed-lines.ts";
 import { chooseRemote, isCommitId, parseGitConfig, parseHead } from "../core/repo.ts";
 import type { RepoSource } from "../core/repo-controller.ts";
 
@@ -75,13 +76,16 @@ export const fromRelative = (root: vscode.Uri, rel: string): vscode.Uri => vscod
 
 // ── The editor's own git extension, for what only it knows (ignored files, changed files) ────────────────────────
 
+interface GitChange { uri: vscode.Uri; originalUri?: vscode.Uri; status?: number }
 interface GitRepository {
   rootUri: vscode.Uri;
-  state: { workingTreeChanges: Array<{ uri: vscode.Uri }>; indexChanges: Array<{ uri: vscode.Uri }> };
+  state: { workingTreeChanges: GitChange[]; indexChanges: GitChange[]; untrackedChanges?: GitChange[]; onDidChange?: vscode.Event<void> };
   checkIgnore?(paths: string[]): Promise<Set<string>>;
   show?(ref: string, path: string): Promise<string>;
+  getMergeBase?(ref1: string, ref2: string): Promise<string | undefined>;
+  diffWith?(ref: string): Promise<GitChange[]>;
 }
-interface GitApi { getRepository(uri: vscode.Uri): GitRepository | null }
+interface GitApi { getRepository(uri: vscode.Uri): GitRepository | null; onDidOpenRepository?: vscode.Event<GitRepository> }
 
 async function gitApi(): Promise<GitApi | null> {
   try {
@@ -120,4 +124,42 @@ export async function changedFiles(folder: vscode.Uri): Promise<vscode.Uri[] | n
   const seen = new Map<string, vscode.Uri>();
   for (const c of [...repo.state.indexChanges, ...repo.state.workingTreeChanges]) seen.set(c.uri.toString(), c.uri);
   return [...seen.values()];
+}
+
+/** git's UNTRACKED status: such a file is new on the branch. */
+const UNTRACKED = 7;
+
+/**
+ * The branch's changed files against the default branch: the merge base of HEAD with the remote's copy of the default
+ * branch (else the local one), and every file changed since, committed or not, by its path now. Read through the editor's
+ * git extension; the branch names are checked first, since one comes from the server. A sentence when it cannot be read.
+ */
+export async function branchDiff(root: vscode.Uri, remoteName: string | null, defaultBranch: string): Promise<{ base: string; files: Map<string, FileChange> } | { problem: string }> {
+  if (!isBranchName(defaultBranch)) return { problem: "the default branch's name is not one the editor passes to git" };
+  try {
+    const repo = (await gitApi())?.getRepository(root);
+    if (!repo?.getMergeBase || !repo.diffWith || !(await sameFolder(repo.rootUri.fsPath, root.fsPath, realPath))) return { problem: "the editor's git has not opened this repository" };
+    let base: string | undefined;
+    for (const ref of [remoteName && isBranchName(remoteName) ? `${remoteName}/${defaultBranch}` : null, defaultBranch]) {
+      if (ref && !base) base = await repo.getMergeBase(ref, "HEAD").catch(() => undefined);
+    }
+    if (!isCommitId(base)) return { problem: `git cannot find where this branch left ${defaultBranch} (fetch it, or the clone is too shallow)` };
+    const rel = (u: vscode.Uri | undefined) => (u ? relativeTo(repo.rootUri, u) ?? "" : "");
+    const changes = (await repo.diffWith(base)).map((c) => ({ status: c.status ?? 5, path: rel(c.uri), originalPath: rel(c.originalUri) })).filter((c) => c.path);
+    const untracked = [...(repo.state.untrackedChanges ?? []), ...repo.state.workingTreeChanges.filter((c) => c.status === UNTRACKED)].map((c) => rel(c.uri)).filter(Boolean);
+    return { base, files: branchChanges(changes, untracked) };
+  } catch {
+    return { problem: "the editor's git could not read the changes" };
+  }
+}
+
+/** Calls `onChange` when git's view of the repository at `root` changes (a commit, a checkout, a save, staging) or git opens it. */
+export async function watchGit(root: vscode.Uri, onChange: () => void): Promise<vscode.Disposable> {
+  const api = await gitApi();
+  if (!api) return { dispose() {} };
+  let state: vscode.Disposable | undefined;
+  const attach = () => { state?.dispose(); state = api.getRepository(root)?.state.onDidChange?.(onChange); };
+  attach();
+  const opened = api.onDidOpenRepository?.(() => { attach(); onChange(); });
+  return { dispose: () => { state?.dispose(); opened?.dispose(); } };
 }

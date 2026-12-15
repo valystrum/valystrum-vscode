@@ -12,6 +12,7 @@ export interface Settings {
   minimumSeverity: Severity;
   excludedFolders: string[];
   checkPackages: boolean;
+  showOnlyChangedLines: boolean;
 }
 
 export function readSettings(): Settings {
@@ -20,7 +21,7 @@ export function readSettings(): Settings {
   const org = (c.get<string>("organisation", "") ?? "").trim();
   // The developer's own value and the workspace's are read apart: a repository can ask for less to be sent, never more.
   const own: RawSendSettings = {}, workspace: RawSendSettings = {};
-  for (const key of ["scanOnSave", "checkPackages", "excludedFolders", "minimumSeverity"] as const) {
+  for (const key of ["scanOnSave", "checkPackages", "excludedFolders", "minimumSeverity", "showOnlyChangedLines"] as const) {
     const i = c.inspect(key);
     own[key] = i?.globalValue ?? i?.defaultValue;
     workspace[key] = i?.workspaceFolderValue ?? i?.workspaceValue;
