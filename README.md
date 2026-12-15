@@ -76,7 +76,7 @@ There is no telemetry. The extension sends nothing anywhere except to your own V
 | `valystrum.minimumSeverity` | low | The lowest severity shown. |
 | `valystrum.excludedFolders` | `node_modules`, `dist`, `build`, `out`, `vendor`, `coverage`, `.git`, `.venv`, `venv`, `target` | Folder names whose files are never sent. |
 | `valystrum.checkPackages` | on | Underline vulnerable packages. |
-| `valystrum.showOnlyChangedLines` | on | Show only the findings on lines your branch changed against the default branch (every finding of a new file). Off shows every finding. Set it in your user settings. |
+| `valystrum.showOnlyChangedLines` | on | Show only the findings on lines your branch changed against the default branch (every finding of a new file). Off shows every finding. Read from your user settings only: a repository's settings cannot change it. |
 
 A repository's own settings (`.vscode/settings.json`) can ask for less to be sent or more to be shown: switch checking off, add excluded folders, show a lower severity, or switch the changed-lines filter off. They never switch sending back on, take a folder off your list or hide findings you show.
 

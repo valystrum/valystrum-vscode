@@ -1,8 +1,9 @@
 /**
  * How to fix a finding: what the finding itself says, with Valystrum's own advice for its rule where the session offers it
  * (`GET /api/ide/advice`, ADR-0227; only the rule id is sent). Everything shown is escaped text on a page that runs no
- * script and no command (core/explain.ts: page). The one link is the finding's page, already checked by the caller to be on
- * the server the person signed in to.
+ * script (core/explain.ts: page). It runs one command, its own Fix with my assistant button, with arguments the extension
+ * writes (`assistant`): the panel allows that command and no other. The other link is the finding's page, already checked
+ * by the caller to be on the server the person signed in to.
  */
 import type { ApiResult, Failure } from "./api.ts";
 import type { IdeAdvice } from "./contract.ts";

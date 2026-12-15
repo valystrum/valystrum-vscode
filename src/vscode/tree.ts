@@ -169,8 +169,11 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
       const items = loud.filter((x) => x.severity === s);
       if (items.length) out.push({ t: "group", f, severity: s, items });
     }
+    // How many it hides, always: with findings shown above it, or none.
     const hidden = every.filter(isLoud).length - loud.length;
-    if (loud.length === 0 && hidden > 0) out.push({ t: "info", label: "No findings on lines you changed", description: `${hidden} older ${hidden === 1 ? "finding is" : "findings are"} hidden`, icon: "pass", tooltip: "Only findings on lines your branch changed against the default branch are shown. The setting Show only changed lines shows them all." });
+    const hiddenTip = "Only findings on lines your branch changed against the default branch are shown. The setting Show only changed lines shows them all.";
+    if (loud.length === 0 && hidden > 0) out.push({ t: "info", label: "No findings on lines you changed", description: `${hidden} older ${hidden === 1 ? "finding is" : "findings are"} hidden`, icon: "pass", tooltip: hiddenTip });
+    else if (hidden > 0) out.push({ t: "info", label: `${hidden} older ${hidden === 1 ? "finding" : "findings"} hidden`, description: "on lines you did not change", icon: "eye-closed", tooltip: hiddenTip });
     else if (loud.length === 0 && st.kind === "ready" && !f.repo.leftOut) out.push({ t: "info", label: "No open findings", description: "in the last CI scan", icon: "pass" });
     const active = c.activeFile();
     if (active?.f === f) {

@@ -1,7 +1,8 @@
 /**
  * The settings a workspace can also set: what is sent (checking on save, package checks, excluded folders) and what is
- * shown (the lowest severity, only the findings on changed lines). The developer decides what leaves their machine, so a
- * repository's own settings can only ask for less to be sent or for more to be shown, never the other way.
+ * shown (the lowest severity). The developer decides what leaves their machine, so a repository's own settings can only
+ * ask for less to be sent or for more to be shown, never the other way. Only the findings on changed lines is the
+ * developer's alone: it is declared application-wide, and the editor never hands an extension a workspace's value of it.
  */
 import { atLeast, type Severity } from "./model.ts";
 
@@ -22,8 +23,8 @@ const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is s
 
 /**
  * `own`: the developer's value (user settings, or the default). `workspace`: what the workspace's settings say, if anything.
- * Sending is on only when both say so, excluded folders are added together, the lower minimum severity wins, and only
- * changed lines are shown only when both say so (a repository can show you older findings, never hide what you show).
+ * Sending is on only when both say so, excluded folders are added together, and the lower minimum severity wins. The
+ * changed-lines filter is the developer's own value: a repository's settings cannot change it either way.
  */
 export function restrictOnly(own: RawSendSettings, workspace: RawSendSettings): SendSettings {
   const mine = severity(own.minimumSeverity) ?? "low";
@@ -33,7 +34,7 @@ export function restrictOnly(own: RawSendSettings, workspace: RawSendSettings): 
     checkPackages: own.checkPackages !== false && workspace.checkPackages !== false,
     excludedFolders: [...new Set([...names(own.excludedFolders), ...names(workspace.excludedFolders)])],
     minimumSeverity: atLeast(mine, theirs) ? theirs : mine,
-    showOnlyChangedLines: own.showOnlyChangedLines !== false && workspace.showOnlyChangedLines !== false,
+    showOnlyChangedLines: own.showOnlyChangedLines !== false,
   };
 }
 

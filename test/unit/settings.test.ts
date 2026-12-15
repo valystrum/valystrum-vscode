@@ -28,8 +28,8 @@ describe("a repository's own settings", () => {
     assert.deepEqual(restrictOnly(mine, {}), mine);
     assert.deepEqual(restrictOnly({}, {}), { scanOnSave: true, checkPackages: true, excludedFolders: [], minimumSeverity: "low", showOnlyChangedLines: true });
   });
-  it("can switch the changed-lines filter off to show every finding, never on to hide what the developer shows", () => {
-    assert.equal(restrictOnly(mine, { showOnlyChangedLines: false }).showOnlyChangedLines, false);
+  it("cannot change the changed-lines filter either way: it is the developer's own", () => {
+    assert.equal(restrictOnly(mine, { showOnlyChangedLines: false }).showOnlyChangedLines, true);
     assert.equal(restrictOnly({ ...mine, showOnlyChangedLines: false }, { showOnlyChangedLines: true }).showOnlyChangedLines, false);
     assert.equal(restrictOnly({ ...mine, showOnlyChangedLines: "no" }, {}).showOnlyChangedLines, true, "a value that is not false keeps the default");
   });

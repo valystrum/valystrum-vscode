@@ -885,6 +885,8 @@ export class Controller implements vscode.Disposable {
     void this.checkPackagesOf(doc);
     if (!hit || !this.settings.scanOnSave) return;
     this.savedThisSession.set(doc.uri.toString(), doc.uri);
+    // A file never sent by its name or folder is not read either.
+    if (skipReason(hit.rel, this.settings.excludedFolders, () => "x")) return;
     // The saved text, taken before the first wait: what is typed after the save is not sent with it.
     const text = doc.getText();
     void (async () => {

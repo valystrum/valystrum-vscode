@@ -24,7 +24,7 @@ export function readSettings(): Settings {
   for (const key of ["scanOnSave", "checkPackages", "excludedFolders", "minimumSeverity", "showOnlyChangedLines"] as const) {
     const i = c.inspect(key);
     own[key] = i?.globalValue ?? i?.defaultValue;
-    workspace[key] = i?.workspaceFolderValue ?? i?.workspaceValue;
+    if (key !== "showOnlyChangedLines") workspace[key] = i?.workspaceFolderValue ?? i?.workspaceValue;
   }
   return {
     baseUrl: normaliseBaseUrl(raw),

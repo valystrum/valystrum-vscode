@@ -48,7 +48,7 @@ A file the scanner cannot read to the end, for example because of a syntax error
 
 ## What is refused unread
 
-A file that is a secret by its name is not read by the extension and is not sent. Valystrum refuses it as well, so the rule holds twice:
+A file that is a secret by its name is not read by the extension, and is not sent. That holds for everything the extension does on your machine too: it does not read such a file (or its text in git) to work out the changed lines, for the verdict, or for a prompt; every finding in it is shown. Valystrum refuses it as well, so the rule holds twice:
 
 - environment files such as `.env`, `.env.production`, `prod.env` and `.envrc` (example files such as `.env.example` are checked);
 - keys and certificates, for example `.pem`, `.key`, `.p12`, `.pfx` and SSH private keys;

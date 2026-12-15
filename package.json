@@ -325,7 +325,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "markdownDescription": "Show only the findings on lines your branch changed against the default branch, committed or not; a new file counts as changed everywhere. When the changes cannot be read, every finding is shown. Switch it off to see every finding. A workspace cannot switch it on: it can only show you more."
+          "markdownDescription": "Show only the findings on lines your branch changed against the default branch, committed or not; a new file counts as changed everywhere. When the changes cannot be read, every finding is shown. Switch it off to see every finding. Read from your user settings only: a repository's settings cannot change it."
         }
       }
     }
