@@ -41,6 +41,17 @@ export function parseSession(raw: string | undefined, baseUrl?: string | null): 
   } catch { return null; }
 }
 
+/**
+ * Version 0.1.1 and before kept the session in the main extension's own secret storage. It ends that grant on the server
+ * it was made for (best effort); the caller then deletes it. True when there was one.
+ */
+export async function endLegacySession(raw: string | undefined, http: Http): Promise<boolean> {
+  const s = parseSession(raw);
+  if (!s) return false;
+  await revokeToken(http, { baseUrl: s.baseUrl, clientId: s.clientId, token: s.tokens.refreshToken }).catch(() => false);
+  return true;
+}
+
 export interface RefreshLock { run<T>(fn: () => Promise<T>): Promise<T> }
 
 export type TokenAnswer =

@@ -17,15 +17,13 @@ import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
 import { credentialsSentence } from "../core/repo.ts";
 import { RepoController } from "../core/repo-controller.ts";
 import { ScanController, type ScanState } from "../core/scan.ts";
-import { SessionManager } from "../core/session.ts";
-import { CLIENT_KEY, signIn } from "../signin/auth.ts";
+import { PROVIDER_ID, readSignInAnswer, SIGN_IN_COMMANDS, tokenSource, type SignInPart } from "../core/hand-out.ts";
+import { endLegacySession } from "../core/session.ts";
 import { changedFiles, discoverGit, fromRelative, isIgnored, relativeTo, textAt, type GitInfo } from "./git.ts";
 import { registerMcp, type McpRegistration } from "./mcp.ts";
 import { BomTree } from "./bom-tree.ts";
 import { showPage, type ExplainPanel } from "./explain-panel.ts";
 import { diagnosticSeverity, hoverFor, packageMessage, safeLink, toDiagnostic } from "./present.ts";
-import { FileRefreshLock } from "../signin/lock.ts";
-import { SecretSessionStore } from "../signin/session-store.ts";
 import { readSettings, type Settings } from "./settings.ts";
 import { StatusView } from "./status.ts";
 import { FindingsTree } from "./tree.ts";
@@ -40,6 +38,20 @@ const info = (text: string, ...items: string[]) => vscode.window.showInformation
 const warn = (text: string) => vscode.window.showWarningMessage(noticeText(text));
 const error = (text: string) => vscode.window.showErrorMessage(noticeText(text));
 const MAX_CHANGED_FILES = 25;
+/** Where 0.1.1 and before kept the session, in this extension's own secret storage. Now only the sign-in part keeps one. */
+const LEGACY_SESSION_KEY = "valystrum.session.v1";
+
+/**
+ * The sign-in part (Valystrum Sign-in), which runs on the person's own machine: the session through the editor's
+ * authentication API (access token only), a renewal through its command (no token in the answer).
+ */
+const signInPart: SignInPart & { allow: SignInPart["session"] } = {
+  session: (baseUrl) => Promise.resolve(vscode.authentication.getSession(PROVIDER_ID, [baseUrl], { silent: true })),
+  // The editor asks the person, once, whether this extension may use the sign-in.
+  allow: (baseUrl) => Promise.resolve(vscode.authentication.getSession(PROVIDER_ID, [baseUrl], { createIfNone: true })),
+  renew: (baseUrl, refused) => Promise.resolve(vscode.commands.executeCommand(SIGN_IN_COMMANDS.renew, { baseUrl, refused })),
+};
+const NO_SIGN_IN_PART = "Valystrum: the sign-in part (Valystrum Sign-in) is not installed or cannot run in this editor. Install it from the Extensions view; a browser editor is not supported.";
 
 /** What the folder shows and what is going on with it. */
 export interface FolderState {
@@ -93,7 +105,7 @@ export class Controller implements vscode.Disposable {
   readonly onDidChange = new vscode.EventEmitter<void>();
   settings: Settings = readSettings();
   signedIn = false;
-  /** The id of the stored session (made at sign-in; "" for one of 0.1.1), or null when signed out. */
+  /** The id of the session the sign-in part hands out (made at sign-in), or null when signed out. */
   private sessionId: string | null = null;
   /** The organisation the token belongs to (GET /api/ide/session), once read. */
   organisation: IdeSession["organisation"] | null = null;
@@ -104,8 +116,6 @@ export class Controller implements vscode.Disposable {
 
   private readonly context: vscode.ExtensionContext;
   private readonly http: Http;
-  private store: SecretSessionStore;
-  private session!: SessionManager;
   private api: IdeApi | null = null;
   private packages: PackageChecker | null = null;
   private readonly status: StatusView;
@@ -119,7 +129,6 @@ export class Controller implements vscode.Disposable {
   private renderTimer: NodeJS.Timeout | undefined;
   private pollTimer: NodeJS.Timeout | undefined;
   private told = new Set<string>();
-  private signingIn: vscode.CancellationTokenSource | null = null;
   private explainPanel: ExplainPanel | null = null;
   private advicePanel: ExplainPanel | null = null;
   private adviceBook: AdviceBook | null = null;
@@ -131,7 +140,6 @@ export class Controller implements vscode.Disposable {
   constructor(context: vscode.ExtensionContext, http: Http = fetchHttp) {
     this.context = context;
     this.http = http;
-    this.store = new SecretSessionStore(context.secrets, this.settings.baseUrl);
     this.status = new StatusView(this);
     this.tree = new FindingsTree(this);
     this.bom = new BomTree(this);
@@ -154,13 +162,14 @@ export class Controller implements vscode.Disposable {
       vscode.workspace.onDidChangeTextDocument((e) => this.onEdit(e)),
       vscode.window.onDidChangeWindowState((s) => { if (s.focused) void this.refreshAll(false); }),
       vscode.window.onDidChangeVisibleTextEditors((es) => { for (const e of es) void this.checkPackagesOf(e.document); }),
-      this.context.secrets.onDidChange((e) => { if (e.key.startsWith("valystrum.")) void this.onSecretsChanged(); }),
+      vscode.authentication.onDidChangeSessions((e) => { if (e.provider.id === PROVIDER_ID) void this.onSessionsChanged(); }),
       vscode.languages.registerHoverProvider({ scheme: "file" }, { provideHover: (doc, pos) => this.hover(doc, pos) }),
       vscode.languages.registerCodeActionsProvider({ scheme: "file" }, { provideCodeActions: (doc, _range, ctx) => this.codeActions(doc, ctx) }, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     );
     this.pollTimer = setInterval(() => { if (vscode.window.state.focused) void this.refreshAll(false); }, POLL_MS);
     this.pollTimer.unref?.();
-    await this.onSecretsChanged();
+    await this.endLegacySession();
+    await this.onSessionsChanged();
     // Copies kept from a session that ended while this workspace was closed.
     if (!this.signedIn) this.dropSnapshots();
     await this.syncFolders();
@@ -179,16 +188,8 @@ export class Controller implements vscode.Disposable {
     this.packages = null;
     this.adviceBook = null;
     this.organisation = null;
-    // Made before the check of the address: sign-out works without a usable one.
-    this.store = new SecretSessionStore(this.context.secrets, base);
-    this.session = new SessionManager({
-      http: this.http,
-      store: this.store,
-      lock: new FileRefreshLock(this.context.globalStorageUri.fsPath),
-      onSignedOut: (why) => void this.sessionEnded(why),
-    });
     if (!base) return;
-    this.api = new IdeApi({ baseUrl: base, http: this.http, session: this.session, clientVersion: String(this.context.extension.packageJSON.version ?? "0.0.0") });
+    this.api = new IdeApi({ baseUrl: base, http: this.http, session: tokenSource(base, signInPart), clientVersion: String(this.context.extension.packageJSON.version ?? "0.0.0") });
     this.packages = new PackageChecker(this.api);
     const api = this.api;
     this.adviceBook = new AdviceBook((rule) => api.advice(rule));
@@ -199,7 +200,7 @@ export class Controller implements vscode.Disposable {
     this.settings = readSettings();
     if (before.baseUrl !== this.settings.baseUrl) {
       this.rebuild();
-      await this.onSecretsChanged();
+      await this.onSessionsChanged();
       await this.syncFolders();
     } else {
       // Checking on save switched off: what waits to be sent (after a pause, or a busy server) is not sent.
@@ -210,12 +211,13 @@ export class Controller implements vscode.Disposable {
     this.changed();
   }
 
-  private async onSecretsChanged(): Promise<void> {
-    const s = await this.store.read();
+  private async onSessionsChanged(): Promise<void> {
+    const base = this.settings.baseUrl;
+    const s = base ? await signInPart.session(base).catch(() => undefined) : undefined;
     const was = this.signedIn;
     const before = this.sessionId;
-    this.signedIn = s !== null;
-    this.sessionId = s ? (s.id ?? "") : null;
+    this.signedIn = s !== undefined;
+    this.sessionId = s ? s.id : null;
     await vscode.commands.executeCommand("setContext", "valystrum.signedIn", this.signedIn);
     if (this.signedIn && was && this.sessionId !== before) {
       // Signed in again without signing out (another account or organisation): nothing of the last one stays.
@@ -227,11 +229,13 @@ export class Controller implements vscode.Disposable {
     this.changed();
   }
 
-  private async sessionEnded(why: "ended" | "unregistered"): Promise<void> {
-    if (why === "unregistered") await this.context.globalState.update(CLIENT_KEY(this.settings.baseUrl!), undefined);
-    await this.onSecretsChanged();
-    const pick = await info("Your Valystrum connection has ended. Sign in again to see your findings.", "Sign in");
-    if (pick) void this.signIn();
+  /** 0.1.1 and before kept the session here: it is ended on its server and forgotten, and the person signs in once more. */
+  private async endLegacySession(): Promise<void> {
+    const raw = await this.context.secrets.get(LEGACY_SESSION_KEY);
+    if (raw === undefined) return;
+    await endLegacySession(raw, this.http);
+    await this.context.secrets.delete(LEGACY_SESSION_KEY);
+    for (const k of this.context.globalState.keys()) if (k.startsWith("valystrum.client")) await this.context.globalState.update(k, undefined);
   }
 
   // ── Folders ────────────────────────────────────────────────────────────────
@@ -385,20 +389,16 @@ export class Controller implements vscode.Disposable {
 
   async signIn(): Promise<void> {
     if (!this.settings.baseUrl || !this.api) { void error("Valystrum: the server address in the settings must be https (or a loopback address while developing)."); return; }
-    if (this.signingIn) { this.signingIn.cancel(); }
-    const cts = new vscode.CancellationTokenSource();
-    this.signingIn = cts;
     const base = this.settings.baseUrl;
-    const result = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: "Valystrum: finish signing in in your browser", cancellable: true },
-      (_p, token) => {
-        token.onCancellationRequested(() => cts.cancel());
-        return signIn({ context: this.context, http: this.http, baseUrl: base, organisation: this.settings.organisation, session: this.session, cancel: cts.token, openExternal: (u) => this.openExternal(u) });
-      },
-    );
-    if (this.signingIn === cts) this.signingIn = null;
+    // The sign-in runs in the sign-in part, on the person's own machine and in their own browser; its answer holds no token.
+    let answer: unknown;
+    try { answer = await vscode.commands.executeCommand(SIGN_IN_COMMANDS.signIn, { baseUrl: base, organisation: this.settings.organisation }); }
+    catch { void error(NO_SIGN_IN_PART); return; }
+    const result = readSignInAnswer(answer);
     if (!result.ok) { if (!result.cancelled) void warn(`Valystrum: ${result.message}`); return; }
-    await this.onSecretsChanged();
+    const s = await signInPart.allow(base).catch(() => undefined);
+    if (!s) { void warn("Valystrum: the editor did not let this extension use the sign-in, so nothing is read. Sign in again and choose Allow."); return; }
+    await this.onSessionsChanged();
     await this.syncFolders();
     for (const f of this.folders.values()) await this.bind(f);
     // Said once, at the first sign-in: the same sentence the consent page and Settings use.
@@ -409,11 +409,11 @@ export class Controller implements vscode.Disposable {
   }
 
   async signOut(): Promise<void> {
-    this.signingIn?.cancel();
-    await this.session.signOut();
+    // The sign-in part ends the grant on the server it was made for and forgets the tokens, on the person's own machine.
+    await Promise.resolve(vscode.commands.executeCommand(SIGN_IN_COMMANDS.signOut)).then(undefined, () => { void error(NO_SIGN_IN_PART); });
     // Signed in at an address that has since changed, this window counted as signed out: its copies go all the same.
     this.dropSnapshots();
-    await this.onSecretsChanged();
+    await this.onSessionsChanged();
   }
 
   async chooseOrganisation(): Promise<void> {
@@ -536,7 +536,7 @@ export class Controller implements vscode.Disposable {
     const r = await f.requests.ask(remote, { findingId: id, kind, reason });
     this.updatePhase2();
     if (r.ok) { void info(`Valystrum: your request to close this finding as ${KIND_LABEL[kind]} is waiting for an assessor. You can follow it under "Requests to close" in the Valystrum view.`); return; }
-    if (r.failure?.kind === "signed_out") void this.onSecretsChanged();
+    if (r.failure?.kind === "signed_out") void this.onSessionsChanged();
     void warn(`Valystrum: ${r.message}`);
   }
 
@@ -561,7 +561,7 @@ export class Controller implements vscode.Disposable {
       return;
     }
     if (!r.ok && r.failure.kind === "cancelled") return;
-    if (!r.ok && r.failure.kind === "signed_out") void this.onSecretsChanged();
+    if (!r.ok && r.failure.kind === "signed_out") void this.onSessionsChanged();
     void warn(`Valystrum: ${r.ok ? "Valystrum did not answer." : explainRefusal(r.failure)}`);
   }
 
@@ -584,7 +584,7 @@ export class Controller implements vscode.Disposable {
     if (this.api && this.adviceBook && supports(this.api, "advice")) {
       const r = await this.adviceBook.of(finding.ruleId);
       advice = r.advice;
-      if (r.failure?.kind === "signed_out") void this.onSecretsChanged();
+      if (r.failure?.kind === "signed_out") void this.onSessionsChanged();
       if (r.failure) note = `Valystrum's advice for this rule could not be read. ${r.failure.message}`;
       else if (!advice) note = "Valystrum has no further advice for this rule.";
     } else note = "No fix advice from this Valystrum, so only what the finding itself says is shown. The extension asks again in a few minutes, or use Refresh findings.";
@@ -837,7 +837,7 @@ export class Controller implements vscode.Disposable {
 
   private blocked(failure: Failure): void {
     this.problem = failure;
-    if (failure.kind === "signed_out") { void this.onSecretsChanged(); }
+    if (failure.kind === "signed_out") { void this.onSessionsChanged(); }
     const once = `${failure.kind}:${failure.message}`;
     if (this.told.has(once)) return;
     this.told.add(once);
@@ -891,7 +891,10 @@ export class Controller implements vscode.Disposable {
       ageSession: () => { this.sessionReadAt = 0; },
       organisation: () => this.organisation,
       flush: async () => { clearTimeout(this.renderTimer); this.render(); },
-      session: () => this.store.read(),
+      /** What this extension keeps in its own secret storage: since the sign-in part, never a session. */
+      ownSession: () => this.context.secrets.get(LEGACY_SESSION_KEY),
+      /** A test run refuses the editor's consent dialog: the test hands the sign-in part's own answer in its place. */
+      useSignInPart: (p: Pick<typeof signInPart, "session" | "allow">) => { Object.assign(signInPart, p); },
       mcpAvailable: () => this.mcp.available,
       mcpEnabled: () => this.context.globalState.get<boolean>("valystrum.mcp.enabled") === true,
       /** Everything the extension keeps in the editor's plain storage, for a test that no token is in it. */
@@ -902,7 +905,6 @@ export class Controller implements vscode.Disposable {
   // ── Done ───────────────────────────────────────────────────────────────────
 
   dispose(): void {
-    this.signingIn?.cancel();
     clearInterval(this.pollTimer);
     clearTimeout(this.renderTimer);
     for (const f of this.folders.values()) { f.scan.dispose(); f.repo.dispose(); f.requests.dispose(); }

@@ -55,7 +55,7 @@ export class TokenDesk {
 
 /** The workspace part's view of the sign-in part, through the editor. */
 export interface SignInPart {
-  session(baseUrl: string): Promise<{ accessToken: string } | undefined>;
+  session(baseUrl: string): Promise<{ id: string; accessToken: string } | undefined>;
   renew(baseUrl: string, refused: string): Promise<unknown>;
 }
 
@@ -66,6 +66,15 @@ export function readRenewAnswer(v: unknown): RenewAnswer {
   if (r.reason === "signed_out") return { ok: false, reason: "signed_out" };
   if (r.reason === "rate_limited") return { ok: false, reason: "rate_limited", retryAfterSec: typeof r.retryAfterSec === "number" && r.retryAfterSec > 0 ? r.retryAfterSec : 10 };
   return { ok: false, reason: "unreachable" };
+}
+
+export type SignInAnswer = { ok: true } | { ok: false; message: string; cancelled?: boolean };
+
+/** The answer of the sign-in part's sign-in command, as it came back across the editor. */
+export function readSignInAnswer(v: unknown): SignInAnswer {
+  const r = (typeof v === "object" && v !== null ? v : {}) as { ok?: unknown; message?: unknown; cancelled?: unknown };
+  if (r.ok === true) return { ok: true };
+  return { ok: false, message: typeof r.message === "string" ? r.message : "The sign-in did not finish.", ...(r.cancelled === true ? { cancelled: true } : {}) };
 }
 
 /** The workspace part's token source: the handed session's access token, and a renewal asked for after a refusal. */

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { readRenewAnswer, TokenDesk, tokenSource } from "../../src/core/hand-out.ts";
-import { SessionManager, type StoredSession } from "../../src/core/session.ts";
+import { readRenewAnswer, readSignInAnswer, TokenDesk, tokenSource } from "../../src/core/hand-out.ts";
+import { endLegacySession, SessionManager, type StoredSession } from "../../src/core/session.ts";
 import { mockHttp, reply } from "./helpers.ts";
 
 const BASE = "https://app.example.test";
@@ -72,23 +72,23 @@ describe("a renewal asked for after a refused token", () => {
 });
 
 describe("the workspace part's token source", () => {
-  const part = (session: { accessToken: string } | undefined, renew: unknown = { ok: true }) => {
+  const part = (session: { id: string; accessToken: string } | undefined, renew: unknown = { ok: true }) => {
     const asked: string[] = [];
     return { asked, p: { session: async () => session, renew: async (_b: string, refused: string) => { asked.push(refused); return renew; } } };
   };
   it("takes the access token of the session the editor hands it", async () => {
-    const x = part({ accessToken: "vsi_7" });
+    const x = part({ id: "s1", accessToken: "vsi_7" });
     assert.deepEqual(await tokenSource(BASE, x.p).token(), { ok: true, token: "vsi_7" });
     assert.deepEqual(x.asked, []);
   });
   it("after a refusal asks the sign-in part to renew, then takes the session again", async () => {
-    const x = part({ accessToken: "vsi_8" });
+    const x = part({ id: "s1", accessToken: "vsi_8" });
     assert.deepEqual(await tokenSource(BASE, x.p).token("vsi_7"), { ok: true, token: "vsi_8" });
     assert.deepEqual(x.asked, ["vsi_7"]);
   });
   it("is signed out when there is no session, and says why a renewal failed", async () => {
     assert.deepEqual(await tokenSource(BASE, part(undefined).p).token(), { ok: false, reason: "signed_out" });
-    assert.deepEqual(await tokenSource(BASE, part({ accessToken: "x" }, { ok: false, reason: "rate_limited", retryAfterSec: 12 }).p).token("x"), { ok: false, reason: "rate_limited", retryAfterSec: 12 });
+    assert.deepEqual(await tokenSource(BASE, part({ id: "s1", accessToken: "x" }, { ok: false, reason: "rate_limited", retryAfterSec: 12 }).p).token("x"), { ok: false, reason: "rate_limited", retryAfterSec: 12 });
   });
   it("reads an answer it does not know, or none (the sign-in part missing), as not reachable", async () => {
     assert.deepEqual(readRenewAnswer(undefined), { ok: false, reason: "unreachable" });
@@ -96,5 +96,30 @@ describe("the workspace part's token source", () => {
     const failing = { session: async () => { throw new Error("no provider"); }, renew: async () => { throw new Error("command not found"); } };
     assert.deepEqual(await tokenSource(BASE, failing).token(), { ok: false, reason: "signed_out" });
     assert.deepEqual(await tokenSource(BASE, failing).token("x"), { ok: false, reason: "unreachable" });
+  });
+});
+
+describe("the answer of a sign-in", () => {
+  it("is read as it came back, and never carries more than whether it worked and why not", () => {
+    assert.deepEqual(readSignInAnswer({ ok: true, token: "vsi_x" }), { ok: true });
+    assert.deepEqual(readSignInAnswer({ ok: false, message: "Sign-in cancelled.", cancelled: true }), { ok: false, message: "Sign-in cancelled.", cancelled: true });
+    assert.deepEqual(readSignInAnswer(undefined), { ok: false, message: "The sign-in did not finish." });
+  });
+});
+
+describe("the session of 0.1.1, kept by the main extension", () => {
+  it("is ended on the server it was made for", async () => {
+    const http = mockHttp(() => reply(200, {}));
+    assert.equal(await endLegacySession(JSON.stringify(stored()), http), true);
+    assert.equal(http.calls.length, 1);
+    assert.equal(http.calls[0]!.url, `${BASE}/api/oauth/revoke`);
+    assert.match(String(http.calls[0]!.body), /vsir_1/);
+  });
+  it("asks nothing when there is none or it is damaged, and a failed revoke does not stop the update", async () => {
+    const http = mockHttp(() => { throw new Error("network"); });
+    assert.equal(await endLegacySession(undefined, http), false);
+    assert.equal(await endLegacySession("{not json", http), false);
+    assert.equal(http.calls.length, 0);
+    assert.equal(await endLegacySession(JSON.stringify(stored()), http), true);
   });
 });
