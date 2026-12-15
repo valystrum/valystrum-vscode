@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { assistantPrompt, chatTargets, codeWindow, KNOWN_CHATS, WINDOW } from "../../src/core/assistant.ts";
+import { assistantPrompt, chatTargets, codeWindow, KNOWN_CHATS, promptCode, WINDOW } from "../../src/core/assistant.ts";
+import { textHash } from "../../src/core/gate.ts";
 import type { Finding } from "../../src/core/model.ts";
 
 const finding: Finding = {
@@ -29,29 +30,82 @@ describe("the chat clients of this editor", () => {
 
 describe("the code around a finding", () => {
   const text = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\r\n");
+  const at = (line: number, endLine: number | null = null) => ({ line, endLine });
   it("is five lines above and below, numbered from the first", () => {
-    const w = codeWindow(text, 12, null);
+    const w = codeWindow(text, at(12))!;
     assert.equal(w.startLine, 7);
     assert.deepEqual(w.lines, Array.from({ length: 11 }, (_, i) => `line ${i + 7}`));
   });
-  it("stops at the start and end of the file, and at forty lines", () => {
-    assert.equal(codeWindow(text, 2, null).startLine, 1);
-    assert.equal(codeWindow(text, 29, null).lines.at(-1), "line 30");
-    assert.equal(codeWindow(text, 1, 200).lines.length, 30, "an end past the file stops at its last line");
+  it("stops at the start and end of the file, and at forty lines; a line past the end has no code", () => {
+    assert.equal(codeWindow(text, at(2))!.startLine, 1);
+    assert.equal(codeWindow(text, at(29))!.lines.at(-1), "line 30");
+    assert.equal(codeWindow(text, at(1, 200))!.lines.length, 30, "an end past the file stops at its last line");
     const long = Array.from({ length: 200 }, (_, i) => `l${i}`).join("\n");
-    assert.equal(codeWindow(long, 10, 150).lines.length, WINDOW.maxLines);
+    assert.equal(codeWindow(long, at(10, 150))!.lines.length, WINDOW.maxLines);
+    assert.equal(codeWindow(text, at(31)), null);
   });
-  it("leaves out a line with a secret, and cuts a very long line", () => {
-    const w = codeWindow(`a\nAKIA_SECRET\n${"x".repeat(1000)}`, 1, null, new Set([2]));
-    assert.ok(!w.lines.join("\n").includes("AKIA"));
-    assert.match(w.lines[1]!, /left out/);
-    assert.equal(w.lines[2]!.length, WINDOW.lineChars + " (cut)".length);
+  it("cuts a very long line", () => {
+    assert.equal(codeWindow(`a\n${"x = 1; ".repeat(100)}`, at(1))!.lines[1]!.length, WINDOW.lineChars + " (cut)".length);
+  });
+  it("stops before a secret Valystrum found, over its whole span, on either side", () => {
+    const w = codeWindow(text, at(12), [{ line: 8, endLine: 9 }, { line: 15, endLine: null }])!;
+    assert.equal(w.startLine, 10);
+    assert.deepEqual(w.lines, ["line 10", "line 11", "line 12", "line 13", "line 14"]);
+    assert.equal(codeWindow(text, at(12), [{ line: 10, endLine: 13 }]), null, "a span over the finding's own line: no code at all");
+    assert.equal(codeWindow(text, at(12, 14), [{ line: 14, endLine: null }]), null, "a secret on the finding's last line");
+  });
+  // Made up at run time, so no secret scanner reads this file as holding a key.
+  const dashes = "-".repeat(5);
+  const pem = (what: string) => `${dashes}${what} ${["RSA", "PRIVATE", "KEY"].join(" ")}${dashes}`;
+  const body = "FAKE".repeat(16);
+  it("stops before a key block inside a YAML block scalar, whichever line the secret was reported on", () => {
+    const yaml = [
+      "service:", ...Array.from({ length: 16 }, (_, i) => `  setting${i}: ${i}`), "  query: \"SELECT \" + input", "  tls:",
+      "    key: |", `      ${pem("BEGIN")}`, ...Array.from({ length: 26 }, () => `      ${body}`), `      ${pem("END")}`, "  after: 1",
+    ].join("\n");
+    // The finding on line 18; the key from line 21 to 48; a scanner reported only its first line, or none.
+    const w = codeWindow(yaml, at(18), [{ line: 21, endLine: null }])!;
+    assert.ok(!w.lines.join("\n").includes("FAKE") && !w.lines.join("\n").includes("BEGIN"));
+    assert.equal(w.startLine + w.lines.length - 1, 20, "cut at the line before the block");
+    assert.deepEqual(codeWindow(yaml, at(18), []), w, "the same without any reported secret: the block is found by its content");
+    assert.equal(codeWindow(yaml, at(30), []), null, "a finding inside the block: no code at all");
+    assert.equal(codeWindow(`a\n${pem("BEGIN")}\nshort\nfinding here`, at(4), []), null, "a block with no END runs to the end of the file");
+  });
+  it("stops before a line that looks like a secret by its content", () => {
+    const made = (prefix: string, n: number) => `${prefix}${"a".repeat(n)}`;
+    for (const secret of [`const key = "${made("AKIA", 0)}ABCDEFGHIJKLMNOP";`, `token: ${made("ghp_", 36)}`, "password = \"hunter22\"", "DB_PASSWORD: s3cr3tP4ssw0rd!x", "  \"private_key\": \"...\",", `auth = "${made("eyJ", 10)}.${made("eyJ", 10)}.${"b".repeat(12)}"`, `    '${body}' +`]) {
+      const w = codeWindow(`a\nb\n${secret}\nfinding\nc`, at(4))!;
+      assert.equal(w.startLine, 4, secret);
+      assert.equal(codeWindow(`a\n${secret}`, at(2)), null, `on its own line: ${secret}`);
+    }
+    for (const code of ["const token = req.query.token;", "password = getPassword(input)", "if (secret === undefined) return;"]) {
+      assert.equal(codeWindow(`a\n${code}\nfinding`, at(3))!.startLine, 1, `not a secret: ${code}`);
+    }
+  });
+});
+
+describe("the code a prompt may hold", () => {
+  const saved = "a\nb\nc\nquery(\"SELECT \" + id)\nd\ne";
+  const f: Finding = { ...finding, line: 4 };
+  const secret: Finding = { ...finding, key: "s", kind: "secret", line: 6, endLine: null };
+  const base = { finding: f, saved, checked: (h: string) => h === textHash(saved), current: [f] };
+  it("is cut from the saved text a check answered for, around the finding's line there", () => {
+    assert.deepEqual(promptCode(base), { startLine: 1, lines: saved.split("\n") });
+    assert.deepEqual(promptCode({ ...base, current: [f, secret] })!.lines.at(-1), "d", "the check's secrets are left out");
+  });
+  it("is none for a secret, a finding whose line was edited, a file not read, or text no check answered for", () => {
+    assert.equal(promptCode({ ...base, finding: { ...f, kind: "secret" } }), null);
+    assert.equal(promptCode({ ...base, finding: { ...f, moved: true } }), null);
+    assert.equal(promptCode({ ...base, saved: null }), null, "a secrets file by its name, a link, a skipped file or unsaved changes");
+    assert.equal(promptCode({ ...base, saved: `${saved}\nedited since` }), null, "the file changed since it was checked: its secrets list is stale");
+    assert.equal(promptCode({ ...base, current: [] }), null, "a finding that is not one of the check's");
+    assert.equal(promptCode({ ...base, current: [{ ...f, line: 5 }] }), null, "the check has it on another line");
   });
 });
 
 describe("the prompt", () => {
   it("asks to fix only this finding and keep behaviour, with the finding, the advice and the code", () => {
-    const p = assistantPrompt({ finding, advice, code: codeWindow("a\nb\nc", 2, null) });
+    const p = assistantPrompt({ finding, advice, code: codeWindow("a\nb\nc", { line: 2, endLine: null }) });
     for (const want of ["Fix only this finding, keep the code's behaviour the same", "SQL built from input (rule SAST-sql-injection), high severity, CWE-89.", "Where: src/db.ts, line 12.", "Input reaches SQL.", "An attacker can read the database.", "Pass the value as a parameter.", "Use a parameterised query.", "db.query(\"SELECT $1\", [id])", "lines 1 to 3 of src/db.ts"]) assert.ok(p.includes(want), want);
     assert.ok(p.includes("query(\"SELECT \" + id)"), "the rule's message, with the code");
   });

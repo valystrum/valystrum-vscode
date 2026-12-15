@@ -2,10 +2,11 @@
  * "Fix with my assistant": the finding, its rule and the fix advice, handed to whatever chat client the developer uses in
  * the editor, as one prompt. The client is found by the commands the editor has; Copy prompt works everywhere. The prompt
  * holds only what the extension may let leave its hands: the finding as Valystrum described it, the advice, and a few lines
- * around the finding of a file the extension would send, never a line that holds a secret Valystrum found. What the
+ * around the finding from the saved text a check answered for, never a line that holds or looks like a secret. What the
  * chosen client does with it is that client's business. No editor imports.
  */
 import type { IdeAdvice } from "./contract.ts";
+import { textHash } from "./gate.ts";
 import type { Finding } from "./model.ts";
 
 export interface ChatTarget {
@@ -46,17 +47,62 @@ export interface CodeWindow { startLine: number; lines: string[] }
 
 export const WINDOW = { around: 5, maxLines: 40, lineChars: 300 } as const;
 
-/** Five lines above and below the finding (at most 40), with every line in `secretLines` (from 1) left out. */
-export function codeWindow(text: string, line: number, endLine: number | null, secretLines: ReadonlySet<number> = new Set()): CodeWindow {
+/** A line that looks like it holds a secret: the platform's own patterns (its security/secret-scanner.ts), and a key, password or token set to a literal. */
+const SECRET_LINE: readonly RegExp[] = [
+  /AKIA[0-9A-Z]{16}/, /gh[posru]_[0-9A-Za-z]{36,}/, /sk_live_[0-9A-Za-z]{24,}/, /AIza[0-9A-Za-z_-]{35}/, /xox[baprs]-[0-9A-Za-z-]{10,}/,
+  /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/, /AccountKey=|SharedAccessKey=|[?&]sig=[A-Za-z0-9%+/]{40,}/i,
+  /PRIVATE KEY|"private_key"\s*:/i,
+  /(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|client[_-]?secret|credential)\w*["']?\s*[:=]\s*(?:["'`][^"'`\s]{6,}|[^\s"'`(),;]{12,}\s*$)/i,
+];
+/** A key or certificate block, and a line that is one long base64 run (the body of one, also cut into a string). */
+const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]*-----/;
+const PEM_END = /-----END [A-Z0-9 ]*-----/;
+const BLOB = /^[\s"'`|>,-]*[A-Za-z0-9+/]{40,}={0,2}["'`,;\s\\+]*$/;
+
+/**
+ * The lines (from 1) that may hold a secret: every line of a secret Valystrum found (line to endLine), every line from a
+ * key or certificate block's BEGIN to its END (or to the end of the file), and every line that looks like a secret.
+ */
+export function secretLines(lines: readonly string[], found: ReadonlyArray<{ line: number; endLine: number | null }>): Set<number> {
+  const out = new Set<number>();
+  for (const s of found) for (let n = Math.max(1, s.line); n <= Math.min(lines.length, Math.max(s.line, s.endLine ?? s.line)); n++) out.add(n);
+  let block = false;
+  lines.forEach((t, i) => {
+    if (PEM_BEGIN.test(t)) block = true;
+    if (block || BLOB.test(t) || SECRET_LINE.some((re) => re.test(t))) out.add(i + 1);
+    if (PEM_END.test(t)) block = false;
+  });
+  return out;
+}
+
+/**
+ * Five lines above and below the finding (at most 40) of `text`, cut short at the first line towards either side that may
+ * hold a secret (secretLines). Null when such a line is one of the finding's own: then no code goes at all.
+ */
+export function codeWindow(text: string, finding: { line: number; endLine: number | null }, found: ReadonlyArray<{ line: number; endLine: number | null }> = []): CodeWindow | null {
   const all = text.split(/\r?\n/);
-  const end = Math.min(all.length, Math.max(line, endLine ?? line) + WINDOW.around);
-  const startLine = Math.max(1, Math.min(line, all.length) - WINDOW.around);
-  const lines: string[] = [];
-  for (let n = startLine; n <= end && lines.length < WINDOW.maxLines; n++) {
-    const t = all[n - 1] ?? "";
-    lines.push(secretLines.has(n) ? "(this line is left out: Valystrum found a secret on it)" : t.length > WINDOW.lineChars ? `${t.slice(0, WINDOW.lineChars)} (cut)` : t);
-  }
-  return { startLine, lines };
+  const first = finding.line, last = Math.min(all.length, Math.max(first, finding.endLine ?? first));
+  if (first < 1 || first > all.length) return null;
+  const masked = secretLines(all, found);
+  for (let n = first; n <= last; n++) if (masked.has(n)) return null;
+  let start = Math.max(1, first - WINDOW.around), end = Math.min(all.length, last + WINDOW.around);
+  for (let n = first - 1; n >= start; n--) if (masked.has(n)) { start = n + 1; break; }
+  for (let n = last + 1; n <= end; n++) if (masked.has(n)) { end = n - 1; break; }
+  const lines = all.slice(start - 1, end).slice(0, WINDOW.maxLines).map((t) => (t.length > WINDOW.lineChars ? `${t.slice(0, WINDOW.lineChars)} (cut)` : t));
+  return { startLine: start, lines };
+}
+
+/**
+ * The code that may go in a prompt for a finding: only from the saved text a check answered for (`checked`, by its
+ * fingerprint), so the finding's line is a line of that text and its secrets were looked for in it (`current`: the file's
+ * findings now, secrets included). Never for a secret, a finding whose line was edited, or a file not read (`saved` null:
+ * a secrets file by its name, a link, a file the extension would not send, or one with unsaved changes).
+ */
+export function promptCode(i: { finding: Pick<Finding, "key" | "kind" | "line" | "endLine" | "moved">; saved: string | null; checked: (hash: string) => boolean; current: readonly Finding[] }): CodeWindow | null {
+  const f = i.finding;
+  if (f.kind === "secret" || f.moved || i.saved === null || !i.checked(textHash(i.saved))) return null;
+  if (!i.current.some((x) => x.key === f.key && x.line === f.line)) return null;
+  return codeWindow(i.saved, f, i.current.filter((x) => x.kind === "secret"));
 }
 
 /** A code fence longer than any run of backticks in the text, so the text cannot end it. */

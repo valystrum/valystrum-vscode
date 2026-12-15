@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { AdviceBook, adviceHtml } from "../core/advice.ts";
-import { assistantPrompt, chatTargets, codeWindow, type ChatTarget, type CodeWindow } from "../core/assistant.ts";
+import { assistantPrompt, chatTargets, promptCode, type ChatTarget, type CodeWindow } from "../core/assistant.ts";
 import { IdeApi, type Failure } from "../core/api.ts";
 import { readSnapshot, type Snapshot } from "../core/cache.ts";
 import { IDE_BETA, LIMITS, type IdeAdvice, type IdeSession } from "../core/contract.ts";
@@ -761,15 +761,20 @@ export class Controller implements vscode.Disposable {
     note(`Valystrum: the prompt is copied. Paste it in ${pick.label}.`);
   }
 
-  /** The lines around a finding that may go in a prompt: none for a secret, or from a file the extension would not send. */
+  /**
+   * The lines around a finding that may go in a prompt (core/assistant.ts: promptCode): only from the saved text a check
+   * answered for. The name comes first, then that it is a plain file (a link can point anywhere) without unsaved changes.
+   */
   private async codeFor(f: FolderState, finding: Finding): Promise<CodeWindow | null> {
-    if (finding.kind === "secret") return null;
     const uri = fromRelative(f.git?.root ?? f.folder.uri, finding.file);
-    const text = await this.textOf(uri);
-    if (text === null || (await this.skip(f, uri, finding.file, () => text))) return null;
-    // A secret's line in the last CI scan or a check of the saved file: left out, whatever finding the prompt is about.
-    const secrets = [...(f.repo.data?.secrets ?? []).filter((x) => x.file === finding.file).map((x) => x.line), ...f.repo.forFile(finding.file, "low", true).filter((x) => x.kind === "secret").map((x) => x.line)];
-    return codeWindow(text, finding.line, finding.endLine, new Set(secrets));
+    const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+    let saved: string | null = null;
+    const plain = () => Promise.resolve(vscode.workspace.fs.stat(uri)).then((s) => !(s.type & vscode.FileType.SymbolicLink) && !!(s.type & vscode.FileType.File), () => false);
+    if (finding.kind !== "secret" && !skipReason(finding.file, this.settings.excludedFolders, () => "x") && !open?.isDirty && (await plain())) {
+      try { saved = await savedText(open, async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(uri))); } catch { saved = null; }
+      if (saved !== null && (await this.skip(f, uri, finding.file, () => saved!))) saved = null;
+    }
+    return promptCode({ finding, saved, checked: (hash) => f.repo.checkedAs(finding.file, hash), current: f.repo.forFile(finding.file, "low", true) });
   }
 
   /**
