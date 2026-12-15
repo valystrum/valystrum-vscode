@@ -5,7 +5,7 @@ See your organisation's Valystrum findings in the editor: what your pipeline's l
 > **Note**
 > The editor extension is in beta: it may change, a check of a saved file answers in about 15 seconds, and what a check finds is shown in the editor and is not a record in Valystrum. A saved file is checked in memory and is not stored.
 >
-> This extension is not published yet. Until it is, there is nothing to install from a marketplace: you can build the package yourself (see [Build it](#build-it)).
+> Install it from the Visual Studio Marketplace: search for "Valystrum" in the Extensions view, or run `code --install-extension valystrum.valystrum`. To build a package yourself, see [Build it](#build-it).
 
 The extension talks to the editor door of the Valystrum platform (`/api/ide`, contract version 1). The bill of materials view, the AI and cryptography inventories, the request to close a finding and Explain are inside that contract. The session says which of them your organisation can use now (its plan, and whether an owner set up an AI provider), and the extension shows only those; an older Valystrum that sends no such list answers "no such route" to what it does not have, and the extension then hides it and says so. It needs a Valystrum organisation on a plan with the Dev Pipeline (Gold or Enterprise) where an owner has left **Settings**, **Editor extension** on. The platform side is described in the help centre: [Switch the editor extension on or off](https://help.valystrum.io/developers/switch-on-the-editor-extension/), [What the editor extension sends and what is kept](https://help.valystrum.io/developers/what-the-extension-sends-and-stores/) and [See and end editor connections](https://help.valystrum.io/developers/see-and-end-editor-connections/).
 

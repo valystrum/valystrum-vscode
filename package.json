@@ -1,7 +1,7 @@
 {
   "name": "valystrum",
   "displayName": "Valystrum",
-  "description": "See your organisation's Valystrum code findings, vulnerable packages and their context in the editor, ask to close a finding, and get an explanation of it (beta, not published yet).",
+  "description": "See your organisation's Valystrum code findings, vulnerable packages and their context in the editor, ask to close a finding, and get an explanation of it (beta).",
   "version": "0.1.1",
   "preview": true,
   "publisher": "valystrum",
@@ -155,7 +155,7 @@
     "viewsWelcome": [
       {
         "view": "valystrum.findings",
-        "contents": "The editor extension is in beta: it may change, a check of a saved file answers in about 15 seconds, and what a check finds is shown in the editor and is not a record in Valystrum.\nThis extension is not published yet.\nThe approval page in your browser says \"Unverified application\": that is expected for an editor on your own computer. Continue only if you started the sign-in just now.\n[Sign in](command:valystrum.signIn)",
+        "contents": "The editor extension is in beta: it may change, a check of a saved file answers in about 15 seconds, and what a check finds is shown in the editor and is not a record in Valystrum.\nThe approval page in your browser says \"Unverified application\": that is expected for an editor on your own computer. Continue only if you started the sign-in just now.\n[Sign in](command:valystrum.signIn)",
         "when": "!valystrum.signedIn"
       }
     ],

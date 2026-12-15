@@ -3,6 +3,10 @@
 Versions follow [SemVer](https://semver.org). A version with an odd minor number (0.1.x, 0.3.x) is published as a
 pre-release, one with an even minor number as a release.
 
+## Unreleased
+
+- The extension is on the Visual Studio Marketplace as `valystrum.valystrum`: the README says how to install it from there, and the side panel no longer says it is not published.
+
 ## 0.1.1 (2026-12-15)
 
 Still a beta, released here on GitHub as a pre-release. The how-to-fix advice needs Valystrum platform v0.59.0 or newer; the cryptography view needs v0.58.0 or newer.

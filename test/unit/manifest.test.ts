@@ -32,7 +32,7 @@ describe("the icon", () => {
 });
 
 describe("the manifest", () => {
-  it("keeps the placeholder publisher until the founder creates the registry accounts, and says it is a beta", () => {
+  it("is published under the publisher valystrum, and says it is a beta", () => {
     assert.equal(pkg.publisher, "valystrum");
     assert.equal(pkg.preview, true);
   });

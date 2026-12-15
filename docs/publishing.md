@@ -1,6 +1,6 @@
 # Publishing
 
-Nothing is published yet, and nothing publishes by itself. `.github/workflows/publish.yml` builds, tests and packages on a tag, and stops there until an owner has set up the accounts below. The publish jobs run only when the repository variable `PUBLISH_ENABLED` is `true` and a reviewer approves the run.
+The extension is on the Visual Studio Marketplace as `valystrum.valystrum`; it is not on Open VSX. Nothing publishes by itself. `.github/workflows/publish.yml` builds, tests and packages on a tag, and stops there until an owner has set up the accounts below. The publish jobs run only when the repository variable `PUBLISH_ENABLED` is `true` and a reviewer approves the run.
 
 ## What the workflow does on a tag `vX.Y.Z`
 
@@ -13,7 +13,7 @@ All actions are pinned by commit SHA.
 
 ## What an owner sets up first
 
-1. A Visual Studio Marketplace publisher (the `publisher` field in `package.json` is a placeholder until the real one exists).
+1. A Visual Studio Marketplace publisher (the `publisher` field in `package.json`, `valystrum`).
 2. A Microsoft Entra ID application with a federated credential for this repository's `marketplace` environment, made a member of the publisher. Set the repository variables `AZURE_CLIENT_ID` and `AZURE_TENANT_ID`.
 3. An Open VSX namespace and an access token, stored as the secret `OVSX_PAT` of the `open-vsx` environment.
 4. The two environments, each with a required reviewer.
