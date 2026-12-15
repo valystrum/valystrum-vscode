@@ -256,15 +256,47 @@ describe("matching a saved file's findings to CI's by the line's text", () => {
     await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(y);", findings: [pf(4)] }]);
     assert.equal(r.c.all().length, 1, "the changed line comes back as new");
   });
-  it("without the commit, takes the line where the editor kept the finding, only while that line was not edited", async () => {
-    const r = rig(() => okR(data([accepted])), null, { earlierText: async () => null });
+  it("without CI's commit on this machine, shows every finding as new, whatever the saved line says", async () => {
+    for (const earlierText of [async () => null, undefined]) {
+      const r = rig(() => okR(data([accepted])), null, { earlierText });
+      await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+      r.c.applyEdit("a.ts", { startLine: 1, startChar: 0, endLine: 1, endChar: 0, text: "x\n" });
+      await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(x);", findings: [pf(4)] }]);
+      assert.equal(r.c.all().length, 1, "the editor's copy of the line is not what CI scanned: new");
+      assert.equal(r.c.all()[0]!.register, null);
+    }
+  });
+  it("after a fresh read, another statement saved on the accepted line is new", async () => {
+    const r = rig(() => okR(data([accepted])), null, { earlierText: async () => "a\nb\ndanger(x);" });
     await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
-    r.c.applyEdit("a.ts", { startLine: 1, startChar: 0, endLine: 1, endChar: 0, text: "x\n" });
-    await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(x);", findings: [pf(4)] }]);
-    assert.equal(r.c.all().length, 0, "moved down by an edit above it: still accepted");
-    r.c.applyEdit("a.ts", { startLine: 4, startChar: 7, endLine: 4, endChar: 8, text: "y" });
-    await r.c.applyPreview([{ path: "a.ts", cached: false, content: "x\na\nb\ndanger(y);", findings: [pf(4)] }]);
-    assert.equal(r.c.all().length, 1, "its own line edited: new");
+    await r.c.refresh();
+    await r.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\ndanger(other);", findings: [pf(3)] }]);
+    assert.equal(r.c.all().length, 1);
+    assert.equal(r.c.all()[0]!.register, null);
+  });
+  it("an edited line saved, read again and saved again is never accepted again", async () => {
+    for (const earlierText of [async () => "a\nb\ndanger(x);", async () => null]) {
+      const r = rig(() => okR(data([accepted])), null, { earlierText });
+      await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+      r.c.applyEdit("a.ts", { startLine: 3, startChar: 7, endLine: 3, endChar: 8, text: "y" });
+      await r.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\ndanger(y);", findings: [pf(3)] }]);
+      assert.equal(r.c.all().length, 1, "edited and saved: new");
+      await r.c.refresh();
+      await r.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\ndanger(y);", findings: [pf(3)] }]);
+      assert.equal(r.c.all().length, 1, "read again (the editor's line now unedited) and saved again: still new");
+    }
+  });
+  it("after a restart from the offline copy, or a checkout while the editor was closed, goes by CI's commit alone", async () => {
+    const snap = toSnapshot({ baseUrl: BASE, session: "s1", remote: "https://git.test/a/b", repo: "acme/web", branch: "main", data: data([accepted]), now: 1 });
+    // A checkout put another statement on line 3 before the editor opened: the offline copy still marks line 3.
+    const gone = rig(() => fail("offline"), snap, { maxAttempts: 0, earlierText: async () => null });
+    await gone.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    await gone.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\ndanger(x);", findings: [pf(3)] }]);
+    assert.equal(gone.c.all().length, 1, "without CI's commit: new, also when the line looks the same");
+    const here = rig(() => fail("offline"), snap, { maxAttempts: 0, earlierText: async () => "a\nb\ndanger(x);" });
+    await here.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    await here.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\nother();\ndanger(x);", findings: [pf(3), pf(4)] }]);
+    assert.deepEqual(here.c.all().map((f) => f.line), [3], "the statement CI scanned keeps its status; the other one is new");
   });
   it("asks git nothing for a commit from the server that is not a full commit id", async () => {
     for (const sha of ["--output=x", "HEAD~1", "refs/heads/main", "abc1234"]) {
@@ -273,6 +305,7 @@ describe("matching a saved file's findings to CI's by the line's text", () => {
       await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
       await r.c.applyPreview([{ path: "a.ts", cached: false, content: "a\nb\ndanger(x);", findings: [pf(3)] }]);
       assert.deepEqual(asked, [], sha);
+      assert.equal(r.c.all().length, 1, "without CI's text the finding is shown as new");
     }
   });
   it("applies previews in the order they came, and drops one that waited past a change of repository", async () => {

@@ -39,11 +39,14 @@ export interface StubConfig {
   aiTruncated: boolean;
   /** Advice by rule id (ADR-0227); a rule not listed answers null. */
   advice: Record<string, { what: string; why: string; fix: string; bad: string; good: string }>;
+  /** The commit the sample's CI scan names: the harness sets the fixture's own, so the editor's git can read it. */
+  commitSha: string;
 }
 
-export const sampleFindings = (repo = "acme/web") => ({
+const SAMPLE_COMMIT = "abc1234def5678abc1234def5678abc1234def56";
+export const sampleFindings = (repo = "acme/web", commitSha = SAMPLE_COMMIT) => ({
   repository: { id: "r1", provider: "github", fullName: repo, defaultBranch: "main" },
-  scan: { id: "s1", branch: "main", commitSha: "abc1234def5678abc1234def5678abc1234def5", scannedAt: "2026-12-10T10:00:00.000Z", passed: false, url: "http://stub/scan" },
+  scan: { id: "s1", branch: "main", commitSha, scannedAt: "2026-12-10T10:00:00.000Z", passed: false, url: "http://stub/scan" },
   otherBranch: false,
   asset: { id: "a1", name: "web-prod", internetFacing: true, businessImpact: "high", attackPaths: 2, topAttackPath: { id: "p1", name: "internet to database" } },
   controls: [{ code: "A.8.28", title: "Secure coding", framework: "ISO 27001" }],
@@ -86,6 +89,7 @@ const defaults = (): StubConfig => ({
   advice: {
     "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection": { what: "A query is built from text <b>as sent</b>.", why: "A caller can change the query.", fix: "Pass the value as a parameter.", bad: "db.query(\"SELECT \" + name);\n", good: "db.query(\"SELECT ?\", [name]); // [run](command:workbench.action.terminal.new)" },
   },
+  commitSha: SAMPLE_COMMIT,
 });
 
 /** The skeleton the platform compares a client_name by (app/lib/oauth/client-name.ts), in short: lookalikes of i, l and 1 fold together. */
@@ -148,7 +152,12 @@ export async function startStub(): Promise<{ url: string; port: number; close():
     // ── Control ──────────────────────────────────────────────────────────────
     if (path.startsWith("/__stub/")) {
       if (path === "/__stub/log") return json(res, 200, log);
-      if (path === "/__stub/reset") { config = defaults(); log.length = 0; return json(res, 200, {}); }
+      if (path === "/__stub/reset") {
+        const b = JSON.parse((await read(req)) || "{}") as { commitSha?: unknown };
+        config = { ...defaults(), ...(typeof b.commitSha === "string" ? { commitSha: b.commitSha } : {}) };
+        log.length = 0;
+        return json(res, 200, {});
+      }
       if (path === "/__stub/config") { const patch = JSON.parse(await read(req)) as Partial<StubConfig>; config = { ...config, ...patch }; return json(res, 200, {}); }
       if (path === "/__stub/expire") { for (const a of access.values()) a.expires = 0; return json(res, 200, {}); }
       if (path === "/__stub/grants") return json(res, 200, [...grants.values()].map((g) => ({ id: g.id, revoked: g.revoked })));
@@ -256,7 +265,7 @@ export async function startStub(): Promise<{ url: string; port: number; close():
         if (!config.knownRepos.some((r) => r.toLowerCase() === String(repo).toLowerCase())) return refuse(404, "unknown_repository", "Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan.");
         if (req.method === "GET") return json(res, 200, { ok: true, data: { repository: { id: "r1", fullName: String(repo) }, requests: config.requests, more: 0 } }, h);
         const b = entry.body as { findingId?: unknown; kind?: unknown; reason?: unknown };
-        const sample = sampleFindings(String(repo));
+        const sample = sampleFindings(String(repo), config.commitSha);
         const row = sample.findings.map((f) => f.finding).find((f) => f && f.id === b.findingId);
         if (typeof b.reason !== "string" || !b.reason.trim() || b.reason.length > 2000 || (b.kind !== "false_positive" && b.kind !== "accepted_risk")) return refuse(400, "invalid_request", "Send { repo or remote, findingId, kind, reason, reviewAt? } as JSON.");
         if (!row) return refuse(404, "unknown_finding", "That finding is not a finding of this repository in your organisation.");
@@ -289,7 +298,7 @@ export async function startStub(): Promise<{ url: string; port: number; close():
         if (named_ === null) return;
         const repo = String(named_);
         if (!config.knownRepos.some((r) => r.toLowerCase() === repo.toLowerCase())) return json(res, 404, { ok: false, error: { code: "unknown_repository", message: "Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan." } }, h);
-        const data = (config.findings ?? sampleFindings(repo)) as object;
+        const data = (config.findings ?? sampleFindings(repo, config.commitSha)) as object;
         const text = JSON.stringify(data).replaceAll("__BASE__", base);
         const etag = `"${createHash("sha256").update(text).digest("hex").slice(0, 16)}"`;
         if (req.headers["if-none-match"] === etag) { res.writeHead(304, { ...h, etag }); return res.end(); }

@@ -52,11 +52,13 @@ async function run(name, entry, { trusted }) {
     "git.autofetch": false, "git.openRepositoryInParentFolders": "never",
   }));
   const dir = fixture(name);
-  await fetch(`${stub.url}/__stub/reset`, { method: "POST", body: "{}" });
+  // CI's scan names the fixture's own commit, so the editor's git can read what CI scanned.
+  const commitSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir }).toString().trim();
+  await fetch(`${stub.url}/__stub/reset`, { method: "POST", body: JSON.stringify({ commitSha }) });
   console.log(`\n== ${name} ==`);
   const version = process.env.VSCODE_TEST_VERSION || "stable";
   const launchArgs = [dir, "--disable-extensions", "--user-data-dir", ud, "--extensions-dir", join(work, "ext"), "--skip-welcome", "--skip-release-notes", "--disable-gpu"];
-  const extensionTestsEnv = { VALYSTRUM_STUB_URL: stub.url, VALYSTRUM_FIXTURE: dir };
+  const extensionTestsEnv = { VALYSTRUM_STUB_URL: stub.url, VALYSTRUM_FIXTURE: dir, VALYSTRUM_FIXTURE_COMMIT: commitSha };
   const exe = process.env.VSCODE_EXECUTABLE_PATH || (await downloadAndUnzipVSCode(version));
   const extensions = [root, join(root, "sign-in")];
   if (trusted) {

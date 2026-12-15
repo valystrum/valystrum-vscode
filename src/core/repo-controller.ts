@@ -215,11 +215,11 @@ export class RepoController {
     for (const f of files) {
       if (!isRepositoryPath(f.path)) { this.leftOutPreviews.set(f.path, f.findings.length); continue; }
       this.unreadFiles.delete(f.path);
+      // CI's text is known only from the commit it scanned, read through git. Without it (a pull request's merge commit is
+      // never on this machine) nothing is matched and every finding is shown as new: the editor's own copy of the line
+      // cannot say what CI scanned.
       const lines = earlier.get(f.path);
-      // Without the commit (a pull request's merge commit is never local): the line where the editor has kept the finding
-      // since it was read, only while that line was not edited.
-      const now = lines ? null : f.content?.split(/\r?\n/);
-      const text = (c: Finding) => (lines ? lines[(scanned.get(c.key) ?? 0) - 1] : c.moved ? undefined : now?.[c.line - 1]);
+      const text = (c: Finding) => lines?.[(scanned.get(c.key) ?? 0) - 1];
       const findings = previewFindings({ path: f.path, findings: f.findings, text: f.content }, at, f.cached, this.ci, ciCommit, text);
       this.previews.set(f.path, { at, findings });
     }

@@ -7,6 +7,8 @@ import { test, waitFor } from "./harness.ts";
 
 const STUB = process.env["VALYSTRUM_STUB_URL"]!;
 const FIXTURE = process.env["VALYSTRUM_FIXTURE"]!;
+/** The fixture's own commit, which the stub's CI scan names: the first seven characters are shown. */
+const CI = process.env["VALYSTRUM_FIXTURE_COMMIT"]!.slice(0, 7);
 const MARKER = "CONTENT_MARKER_7f3a";
 
 type Found = { key: string; ruleId: string; title: string; file: string; line: number; register: { id: string } | null };
@@ -171,7 +173,7 @@ test("the last CI scan's findings are diagnostics: critical and high errors, med
   assert.equal(high.range.start.character, 0);
   assert.equal(high.range.end.character, 11);
   assert.match(high.message, /SQL injection: User input reaches a query/);
-  assert.match(high.message, /last CI scan, commit abc1234/);
+  assert.ok(high.message.includes(`last CI scan, commit ${CI}`), high.message);
   assert.equal(a.find((d) => d.message.startsWith("Weak hash"))!.severity, vscode.DiagnosticSeverity.Warning);
   const b = diags("src/b.ts");
   assert.equal(b.length, 1, "the accepted risk is quiet");
@@ -182,7 +184,7 @@ test("the last CI scan's findings are diagnostics: critical and high errors, med
 test("hovering a finding shows what the platform knows, and the link back", async () => {
   const hovers = (await vscode.commands.executeCommand("vscode.executeHoverProvider", file("src/a.ts"), new vscode.Position(2, 4))) as vscode.Hover[];
   const text = hovers.flatMap((h) => h.contents.map((c) => (typeof c === "string" ? c : c.value))).join("\n");
-  for (const want of ["SQL injection", "last CI scan, commit abc1234", "Use a parameterised query", "Asset: web-prod", "Faces the internet", "On 2 attack paths", "Control: A.8.28", "Status: open", "Open in Valystrum", `${STUB}/next/findings/f1`]) {
+  for (const want of ["SQL injection", `last CI scan, commit ${CI}`, "Use a parameterised query", "Asset: web-prod", "Faces the internet", "On 2 attack paths", "Control: A.8.28", "Status: open", "Open in Valystrum", `${STUB}/next/findings/f1`]) {
     assert.ok(text.includes(want.replace(/[.-]/g, (c) => `\\${c}`)) || text.includes(want), `hover has "${want}"`);
   }
 });
@@ -213,7 +215,7 @@ test("the saved file's findings replace the CI scan's for that file, keeping the
   await waitFor("the saved file's findings", () => diags("src/a.ts").some((d) => /checked from your saved file/.test(d.message)));
   const a = diags("src/a.ts");
   assert.equal(a.length, 1, JSON.stringify(a.map((d) => [d.range.start.line, d.message.slice(0, 80)])));
-  assert.match(a[0]!.message, /checked from your saved file, CI scan commit abc1234/);
+  assert.ok(a[0]!.message.includes(`checked from your saved file, CI scan commit ${CI}`), a[0]!.message);
   const hovers = (await vscode.commands.executeCommand("vscode.executeHoverProvider", file("src/a.ts"), new vscode.Position(3, 2))) as vscode.Hover[];
   const text = hovers.flatMap((h) => h.contents.map((c) => (typeof c === "string" ? c : c.value))).join("\n");
   assert.ok(text.includes("Status: open") && text.includes("Open in Valystrum"));
