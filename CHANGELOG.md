@@ -12,7 +12,7 @@ pre-release, one with an even minor number as a release.
 - Pass is said only when every changed file the editor can check was checked as it is now, and always with its limit: the pipeline also reads the whole diff for secrets and files the editor does not check.
 - Not a problem here: a quick fix and a side panel action that write a suppression comment with your reason above the line, in the file's own comment form (`{/* */}` between JSX tags), next to a `nosemgrep` or another tool's directive already there without pushing it off, and never inside a string, template literal or YAML block; then they ask, with a plain No, whether to also ask an assessor to close the finding.
 - Fix with my assistant: a button on the How to fix panel, a quick fix and a command that hand the finding, the advice and a few lines around it to your chat assistant, or copy the prompt.
-- Scan changed files also takes the files your branch changed against the default branch, and skips a file already checked as it is now.
+- Scan changed files also takes the files your branch changed against the default branch, skips a file already checked as it is now, and says which changed files it does not send and why: the same reasons the verdict gives.
 - A request to close a finding that was sent, a copied prompt and an added comment are confirmed in the status bar, not in a pop-up.
 
 ## 0.1.2 (2026-12-15)

@@ -31,10 +31,25 @@ export function blocks(f: Pick<Finding, "severity" | "suppressed" | "register">,
 /**
  * Where a changed file stands. `checked`: a check answered for its text as it is now. `checking`: one is under way.
  * `unchecked`: not checked since it changed. `not_sent`: the editor never sends it (a secrets file by its name, an excluded
- * folder, too large, generated). `no_rules`: nothing for the check to find (no rules for its kind, empty, binary).
+ * folder, too large, binary, generated, ignored by git, of another repository, unreadable). `no_rules`: nothing for the
+ * check to find (no rules for its kind, empty).
  */
 export type FileState = "checked" | "checking" | "unchecked" | "not_sent" | "no_rules";
 export interface FileCheck { path: string; state: FileState; why?: string }
+
+/** Why a file is not sent that leaves nothing for a check to find (paths.ts: skipReason). A binary file under a name with rules is not one of them. */
+export const NOTHING_TO_CHECK: ReadonlySet<string> = new Set(["not_scannable", "empty"]);
+
+/**
+ * Where a changed file stands, as Scan changed files would treat it: `skip` is why the editor does not send it (the same
+ * check the scan makes, with its sentence), `checking` whether a check is under way, `checked` whether one answered for
+ * its saved text as it is now. Only a file with nothing to check does not hold back a pass.
+ */
+export function fileCheck(path: string, skip: { kind: string; why: string } | null, checking: boolean, checked: boolean): FileCheck {
+  if (skip) return { path, state: NOTHING_TO_CHECK.has(skip.kind) ? "no_rules" : "not_sent", why: skip.why };
+  if (checking) return { path, state: "checking" };
+  return { path, state: checked ? "checked" : "unchecked" };
+}
 
 export type Verdict =
   | { kind: "no_gate"; pipelineConnected: boolean }

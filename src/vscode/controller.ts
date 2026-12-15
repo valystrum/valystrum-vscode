@@ -9,7 +9,7 @@ import { CryptoInventory } from "../core/crypto-inventory.ts";
 import { checkReason, ExceptionRequests, KIND_LABEL, requestFor, type ExceptionKind } from "../core/exceptions.ts";
 import { explainRefusal, explanationHtml, registerIdOf } from "../core/explain.ts";
 import { versionFix } from "../core/fix-version.ts";
-import { gateAfterRead, gateVerdict, textHash, type FileCheck, type IdeGate, type Verdict } from "../core/gate.ts";
+import { fileCheck, gateAfterRead, gateVerdict, NOTHING_TO_CHECK, textHash, type FileCheck, type IdeGate, type Verdict } from "../core/gate.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, resolveFinding, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
@@ -44,8 +44,6 @@ const error = (text: string) => vscode.window.showErrorMessage(noticeText(text))
 const MAX_CHANGED_FILES = 25;
 /** Why a file is not sent, as the end of a sentence. */
 const SKIP_WHY: Record<Skip, string> = { secret_name: "it is a secrets file by its name", bad_path: "its path is not inside the repository", excluded_folder: "it is in an excluded folder", not_scannable: "Valystrum has no rules for this kind of file", too_large: `it is over ${LIMITS.fileBytes.toLocaleString("en-GB")} bytes`, binary: "it is not a text file", generated: "it is generated", empty: "it is empty" };
-/** Skips that leave nothing for a check to find: such a changed file does not hold back a PASS. */
-const NOTHING_TO_CHECK: ReadonlySet<Skip> = new Set(["not_scannable", "empty", "binary"]);
 /** The argument the how-to-fix page's button passes: the finding the page shows. */
 const FROM_PANEL = "panel";
 /** The how-to-fix page's button: the one command that page may run. */
@@ -95,7 +93,7 @@ export interface FolderState {
   /** "Will my PR pass?", or null when there is nothing to say (the gate is not offered). */
   verdict: Verdict | null;
   /** Each changed file's place for the gate, by its text: kept until the text or the list changes. */
-  checks: Map<string, { key: string; skip: Skip | "unreadable" | null; hash: string }>;
+  checks: Map<string, { key: string; skip: { kind: string; why: string } | null; hash: string }>;
   gitWatch: vscode.Disposable | null;
 }
 
@@ -539,7 +537,7 @@ export class Controller implements vscode.Disposable {
     const hit = this.folderOf(doc.uri);
     if (!hit) { void info("Valystrum: this file is not in a git repository that Valystrum knows."); return; }
     const reason = await this.skip(hit.f, doc.uri, hit.rel, () => doc.getText());
-    if (reason) { void info(`Valystrum does not scan this file: ${reason}`); return; }
+    if (reason) { void info(`Valystrum does not scan this file: ${reason.why}`); return; }
     hit.f.scan.enqueueNow([{ path: hit.rel, content: doc.getText() }]);
   }
 
@@ -558,27 +556,34 @@ export class Controller implements vscode.Disposable {
     }
     const files: Array<{ f: FolderState; path: string; content: string }> = [];
     let skipped = 0, current = 0;
+    // The files it leaves out that hold back a pass, with why: the same reasons the verdict gives.
+    const unsent: string[] = [];
+    const leaveOut = (rel: string, s: { kind: string; why: string }) => { if (!NOTHING_TO_CHECK.has(s.kind)) unsent.push(`${plainLabel(rel, 80)} (${s.why})`); };
     for (const p of picked) {
       if (files.length >= MAX_CHANGED_FILES) { skipped++; continue; }
       let text: string | null = null;
       const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === p.uri.toString());
       // What is typed and not saved is sent only by Scan this file, never by this command.
       const read = async () => text ??= await savedText(open, async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(p.uri)));
-      try {
-        // The name and size checks come first and do not read the file; a file that is not sent is never read.
-        const pre = skipReason(p.rel, this.settings.excludedFolders, () => "x");
-        if (pre) continue;
-        await read();
-      } catch { continue; }
+      // The name and size checks come first and do not read the file; a file that is not sent is never read.
+      const pre = skipReason(p.rel, this.settings.excludedFolders, () => "x");
+      if (pre) { leaveOut(p.rel, { kind: pre, why: SKIP_WHY[pre] }); continue; }
+      try { await read(); } catch {
+        // A folder git lists as a whole (another repository inside this one) is not a file of this one.
+        if (!((await Promise.resolve(vscode.workspace.fs.stat(p.uri)).then((st) => st.type, () => 0)) & vscode.FileType.Directory)) leaveOut(p.rel, { kind: "unreadable", why: "the editor could not read it" });
+        continue;
+      }
       const reason = await this.skip(p.f, p.uri, p.rel, () => text ?? "");
-      if (reason) continue;
+      if (reason) { leaveOut(p.rel, reason); continue; }
       if (p.f.repo.checkedAs(p.rel, textHash(text ?? ""))) { current++; continue; }
       files.push({ f: p.f, path: p.rel, content: text ?? "" });
     }
-    if (files.length === 0 && current > 0) { note(`Valystrum: ${current === 1 ? "the changed file is" : `all ${current} changed files are`} already checked as ${current === 1 ? "it is" : "they are"} now.`); return; }
-    if (files.length === 0) { void info("Valystrum: there are no changed files to scan (only JavaScript, TypeScript, Python, Java, Go, C#, Scala, Terraform, YAML and Docker files are checked)."); return; }
+    const notSent = unsent.length ? ` Not sent: ${unsent.slice(0, 3).join(", ")}${unsent.length > 3 ? ` and ${unsent.length - 3} more` : ""}.` : "";
+    if (files.length === 0 && current > 0) { note(`Valystrum: ${current === 1 ? "the changed file is" : `all ${current} changed files it can send are`} already checked as ${current === 1 ? "it is" : "they are"} now.${notSent}`); return; }
+    if (files.length === 0) { void info(unsent.length ? `Valystrum: none of the changed files can be sent.${notSent}` : "Valystrum: there are no changed files to scan (only JavaScript, TypeScript, Python, Java, Go, C#, Scala, Terraform, YAML and Docker files are checked)."); return; }
     for (const f of this.folders.values()) f.scan.enqueueNow(files.filter((x) => x.f === f).map((x) => ({ path: x.path, content: x.content })));
-    if (skipped) void info(`Valystrum: scanning the first ${MAX_CHANGED_FILES} changed files; ${skipped} more were left out. Run it again for the rest.`);
+    if (skipped) void info(`Valystrum: scanning the first ${MAX_CHANGED_FILES} changed files; ${skipped} more were left out. Run it again for the rest.${notSent}`);
+    else if (notSent) note(`Valystrum: scanning ${files.length === 1 ? "1 changed file" : `${files.length} changed files`}.${notSent}`);
   }
 
   /** The one-click registration of the organisation's MCP server for the editor's AI assistant. Returns what to tell the person. */
@@ -897,18 +902,19 @@ export class Controller implements vscode.Disposable {
     return (dir) => Promise.resolve(vscode.workspace.fs.stat(vscode.Uri.joinPath(root, ...dir.split("/"), ".git"))).then(() => true, () => false);
   }
 
-  /** Why this file is not sent, as a sentence, or null. Names and sizes first; the file's text is read only after those pass. */
-  private async skip(f: FolderState, uri: vscode.Uri, rel: string, read: () => string): Promise<string | null> {
-    const why = skipReason(rel, this.settings.excludedFolders, read);
-    if (why) {
-      return SKIP_WHY[why];
-    }
+  /**
+   * Why this file is not sent (its kind, and the end of a sentence), or null. Names and sizes first; the file's text is
+   * read only after those pass. Every send and the gate's verdict ask this, so they agree.
+   */
+  private async skip(f: FolderState, uri: vscode.Uri, rel: string, read: () => string): Promise<{ kind: Skip | "repository"; why: string } | null> {
+    const kind = skipReason(rel, this.settings.excludedFolders, read);
+    if (kind) return { kind, why: SKIP_WHY[kind] };
     const root = f.git?.root ?? f.folder.uri;
-    if (await inNestedRepository(rel, this.hasGit(f))) return "it belongs to another git repository inside this folder";
+    if (await inNestedRepository(rel, this.hasGit(f))) return { kind: "repository", why: "it belongs to another git repository inside this folder" };
     const ignored = await isIgnored(uri, root);
     if (f.gitUnknown !== (ignored === "unknown")) { f.gitUnknown = ignored === "unknown"; this.changed(); }
-    if (ignored === "ignored") return "git ignores it";
-    if (ignored === "unknown") return "the editor's git has not opened this repository, so it cannot say whether git ignores the file";
+    if (ignored === "ignored") return { kind: "repository", why: "git ignores it" };
+    if (ignored === "unknown") return { kind: "repository", why: "the editor's git has not opened this repository, so it cannot say whether git ignores the file" };
     return null;
   }
 
@@ -985,13 +991,12 @@ export class Controller implements vscode.Disposable {
       let text: string | null = null;
       if (!byName) try { text = await savedText(open, async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(uri))); } catch { text = null; }
       if (text === null && !byName && ((await Promise.resolve(vscode.workspace.fs.stat(uri)).then((st) => st.type, () => 0)) & vscode.FileType.Directory)) return null;
-      c = { key, skip: byName ?? (text === null ? "unreadable" : skipReason(rel, this.settings.excludedFolders, () => text!)), hash: text === null ? "" : textHash(text) };
+      // The same check Scan changed files makes, so the verdict says why a file it leaves out holds back a pass.
+      const skip = byName ? { kind: byName, why: SKIP_WHY[byName] } : text === null ? { kind: "unreadable", why: "the editor could not read it" } : await this.skip(f, uri, rel, () => text!);
+      c = { key, skip, hash: text === null ? "" : textHash(text) };
       f.checks.set(rel, c);
     }
-    if (c.skip && c.skip !== "unreadable") return { path: rel, state: NOTHING_TO_CHECK.has(c.skip) ? "no_rules" : "not_sent", why: SKIP_WHY[c.skip] };
-    if (f.scan.has(rel)) return { path: rel, state: "checking" };
-    if (!c.skip && f.repo.checkedAs(rel, c.hash)) return { path: rel, state: "checked" };
-    return { path: rel, state: "unchecked" };
+    return fileCheck(rel, c.skip, f.scan.has(rel), f.repo.checkedAs(rel, c.hash));
   }
 
   /** The findings shown by default: those on lines the branch changed. All of them when the setting says so, or the changes cannot be read. */

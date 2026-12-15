@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import { IdeApi, type ApiResult, type Failure } from "../../src/core/api.ts";
 import { AHEAD_OF_CONTRACT, featuresOf, sessionData } from "../../src/core/contract.ts";
-import { blocks, describeVerdict, gateAfterRead, gateData, gateVerdict, PASS_LIMIT, ruleSentence, textHash, type FileCheck, type GateInput, type GateRule, type IdeGate } from "../../src/core/gate.ts";
+import { blocks, describeVerdict, fileCheck, gateAfterRead, gateData, gateVerdict, PASS_LIMIT, ruleSentence, textHash, type FileCheck, type GateInput, type GateRule, type IdeGate } from "../../src/core/gate.ts";
 import { SEVERITIES, type Finding, type Severity } from "../../src/core/model.ts";
 import { supports } from "../../src/core/phase2.ts";
 import { ShapeError } from "../../src/core/validate.ts";
@@ -35,6 +35,24 @@ describe("what blocks, as the pipeline's gate decides", () => {
       assert.equal(blocks(finding({ severity, register: register("accepted_risk") }), block), false);
       for (const status of ["open", "in_progress", "resolved", "something_new"]) assert.equal(blocks(finding({ severity, register: register(status) }), block), block.includes(severity), status);
     }
+  });
+});
+
+describe("where a changed file stands", () => {
+  it("is what Scan changed files would do with it: a file it leaves out holds back a pass, with its reason", () => {
+    for (const kind of ["secret_name", "excluded_folder", "too_large", "binary", "generated", "repository", "unreadable"]) {
+      assert.deepEqual(fileCheck("a.ts", { kind, why: "why" }, false, true), { path: "a.ts", state: "not_sent", why: "why" }, kind);
+    }
+  });
+  it("does not hold back a pass only when there is nothing to check: no rules for its kind, or empty; a binary file under a name with rules does", () => {
+    assert.equal(fileCheck("README.md", { kind: "not_scannable", why: "w" }, false, false).state, "no_rules");
+    assert.equal(fileCheck("a.ts", { kind: "empty", why: "w" }, false, false).state, "no_rules");
+    assert.equal(fileCheck("a.ts", { kind: "binary", why: "w" }, false, false).state, "not_sent");
+  });
+  it("is checking, checked as it is now, or not checked since it changed", () => {
+    assert.equal(fileCheck("a.ts", null, true, true).state, "checking");
+    assert.equal(fileCheck("a.ts", null, false, true).state, "checked");
+    assert.equal(fileCheck("a.ts", null, false, false).state, "unchecked");
   });
 });
 
