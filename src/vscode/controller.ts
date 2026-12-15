@@ -480,21 +480,24 @@ export class Controller implements vscode.Disposable {
 
   /** The finding a command was given (a tree node, a code action) or, from the palette, the one under the cursor. */
   private findingFrom(arg: unknown): { f: FolderState; finding: Finding } | null {
-    const given = arg && typeof arg === "object" && "finding" in arg ? (arg as { finding: Finding }).finding : null;
+    const given = arg && typeof arg === "object" && "finding" in arg ? (arg as { f?: FolderState; finding: Finding }) : null;
     const wanted = given ?? this.findingAtCursor();
     if (!wanted) return null;
-    for (const f of this.folders.values()) {
-      if (f.repo.all("low", true).some((x) => x.key === wanted.key)) return { f, finding: wanted };
+    // The folder it was chosen in first: two checkouts of one repository hold the same finding.
+    const folders = [...this.folders.values()];
+    for (const f of wanted.f ? [wanted.f, ...folders] : folders) {
+      if (folders.includes(f) && f.repo.all("low", true).some((x) => x.key === wanted.finding.key)) return { f, finding: wanted.finding };
     }
     return null;
   }
 
-  private findingAtCursor(): Finding | null {
+  private findingAtCursor(): { f: FolderState; finding: Finding } | null {
     const ed = vscode.window.activeTextEditor;
     const hit = ed ? this.folderOf(ed.document.uri) : null;
     if (!ed || !hit) return null;
     const line = ed.selection.active.line;
-    return hit.f.repo.forFile(hit.rel, "low", true).find((x) => Math.max(0, x.line - 1) <= line && line <= Math.max(0, (x.endLine ?? x.line) - 1)) ?? null;
+    const finding = hit.f.repo.forFile(hit.rel, "low", true).find((x) => Math.max(0, x.line - 1) <= line && line <= Math.max(0, (x.endLine ?? x.line) - 1));
+    return finding ? { f: hit.f, finding } : null;
   }
 
   /** Why a finding cannot be asked about or explained from here, or null. */
@@ -599,10 +602,10 @@ export class Controller implements vscode.Disposable {
       const finding = hit.f.repo.forFile(hit.rel, "low", true).find((x) => x.ruleId === rule && Math.max(0, x.line - 1) === d.range.start.line);
       if (!finding || seen.has(finding.key)) continue;
       seen.add(finding.key);
-      out.push(this.action("Valystrum: how to fix this", "valystrum.howToFix", finding, d));
+      out.push(this.action("Valystrum: how to fix this", "valystrum.howToFix", hit.f, finding, d));
       if (!finding.register) continue;
-      if (supports(this.api, "explain")) out.push(this.action("Valystrum: explain this finding", "valystrum.explain", finding, d));
-      if (supports(this.api, "exceptionRequests") && !isQuiet(finding)) out.push(this.action("Valystrum: ask to close this finding", "valystrum.askToClose", finding, d));
+      if (supports(this.api, "explain")) out.push(this.action("Valystrum: explain this finding", "valystrum.explain", hit.f, finding, d));
+      if (supports(this.api, "exceptionRequests") && !isQuiet(finding)) out.push(this.action("Valystrum: ask to close this finding", "valystrum.askToClose", hit.f, finding, d));
     }
     return out;
   }
@@ -629,10 +632,10 @@ export class Controller implements vscode.Disposable {
     return out;
   }
 
-  private action(title: string, command: string, finding: Finding, d: vscode.Diagnostic): vscode.CodeAction {
+  private action(title: string, command: string, f: FolderState, finding: Finding, d: vscode.Diagnostic): vscode.CodeAction {
     const a = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
     a.diagnostics = [d];
-    a.command = { command, title, arguments: [{ finding }] };
+    a.command = { command, title, arguments: [{ f, finding }] };
     return a;
   }
 

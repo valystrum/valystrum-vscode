@@ -23,6 +23,7 @@ pre-release, one with an even minor number as a release.
 - A file of another git repository inside the open one (a clone or a submodule in a subfolder) is not sent: it would have been checked under the outer repository's name.
 - A finding, secret or scan result whose path from the server is not inside the repository (`..`, an absolute path) is left out: it is not shown, opened or kept in the offline copy, and the side panel says how many were left out. Before, a click could open a file of another project, and opening a manifest there sent its packages.
 - In a folder whose git remote carries a password or token, opening or saving a manifest no longer sends its package names: the side panel's "Nothing was sent" now holds for packages too.
+- With two checkouts of one repository open, How to fix, Explain and Ask to close use the checkout the finding was chosen in, and How to fix opens the file there.
 - One wrong answer about the contract versions the server serves no longer blocks the editor until it is reloaded: Refresh findings asks again.
 - A repository's own settings can no longer send more than you allow: checking on save and package checks are on only when your settings and the workspace's both say so, excluded folders are added together, and the lower minimum severity wins.
 
