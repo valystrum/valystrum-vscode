@@ -63,6 +63,19 @@ describe("the remote the extension sends", () => {
     assert.equal(sent("https://tok@en@github.com/owner/repo.git"), "https://github.com/owner/repo.git");
     assert.equal(parseRemoteUrl("tok@en@github.com:owner/repo.git"), null, "and the platform's reading of it agrees: not a repository");
   });
+  it("never sends a remote helper's address, a one-slash scheme or a path that holds a user, and cuts a query off an scp address", () => {
+    assert.deepEqual(sanitiseRemote("hg::https://user:DUMMYPASS@host.test/o/r"), { ok: false, why: "credentials" });
+    assert.deepEqual(sanitiseRemote("https:/user:DUMMYPASS@host.test/o/r"), { ok: false, why: "credentials" });
+    assert.deepEqual(sanitiseRemote("host.test:https://user:DUMMYPASS@other.test/o/r"), { ok: false, why: "credentials" });
+    assert.deepEqual(sanitiseRemote("gcrypt::https://host.test/o/r"), { ok: false, why: "unusable" });
+    assert.deepEqual(sanitiseRemote("https:/host.test/o/r"), { ok: false, why: "unusable" });
+    assert.deepEqual(sanitiseRemote("git@host.test:o/r@x"), { ok: false, why: "unusable" });
+    assert.equal(sent("git@host.test:o/repo.git?private_token=DUMMYTOKEN#x"), "https://host.test/o/repo.git");
+    for (const url of ["hg::https://user:DUMMYPASS@host.test/o/r", "https:/user:DUMMYPASS@host.test/o/r", "git@host.test:o/repo.git?private_token=DUMMYTOKEN", "hg::https://ghp_0123456789abcdefghijklmnopqrstuvwx@host.test/o/r"]) {
+      assert.ok(!JSON.stringify(sanitiseRemote(url)).includes("DUMMY") && !JSON.stringify(sanitiseRemote(url)).includes("ghp_"), url);
+    }
+  });
+
   it("does not echo the secret in the answer", () => {
     assert.ok(!JSON.stringify(sanitiseRemote("https://user:topsecret@github.com/acme/web.git")).includes("topsecret"));
   });

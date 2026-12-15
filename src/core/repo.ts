@@ -60,6 +60,15 @@ export type SendableRemote = { ok: true; remote: string } | { ok: false; why: "c
 /** A user name that is itself a token (a personal access token used as the user of an https address). */
 const TOKEN_LIKE = /^(?:gh[pousr]_|github_pat_|glpat-|glptt-|xox[a-z]-|AKIA|sk-)|^[A-Za-z0-9_-]{32,}$/;
 
+/** The schemes git reads as a web or ssh address: a "host" with one of these names is a mangled address, not a host. */
+const SCHEMES = new Set(["http", "https", "ssh", "git", "git+ssh", "ssh+git"]);
+
+/** An address that is not sent: as carrying credentials when a `user:password@` or a token as the user is anywhere in it. */
+function refuse(url: string): SendableRemote {
+  const users = url.split("@").slice(0, -1).map((s) => s.slice(s.lastIndexOf("/") + 1));
+  return { ok: false, why: users.some((u) => u.includes(":") || TOKEN_LIKE.test(safeDecode(u))) ? "credentials" : "unusable" };
+}
+
 /**
  * The remote as it may leave the machine (the platform's contract, ADR-0220 amendment of 2026-12-11: `remote=` rides in a
  * query string that proxies log, so the user name and password never go). The answer is `https://host/path`, the host and
@@ -93,10 +102,15 @@ export function sanitiseRemote(raw: string, maxChars = 500): SendableRemote {
     if (!scp || /^[A-Za-z]:[\\/]/.test(url)) return { ok: false, why: "unusable" };
     if (scp[1]?.includes(":")) return { ok: false, why: "credentials" };
     host = scp[2]!.toLowerCase();
-    path = `/${scp[3]!.replace(/^\/+/, "")}`;
+    // What git reads otherwise is never sent: a remote helper (`hg::https://...`), a scheme with one slash
+    // (`https:/user:pw@host/...`), or a path that holds a user or a whole address.
+    if (url.includes("::") || SCHEMES.has(host) || /@|:\/\//.test(scp[3]!)) return refuse(url);
+    path = `/${scp[3]!.split(/[?#]/)[0]!.replace(/^\/+/, "")}`;
   }
 
   const out = `https://${host}${path}`;
+  // The last word: whatever the spelling, an `@` in what would be sent is part of a user name, so nothing is sent.
+  if (out.includes("@")) return refuse(url);
   // The same reading the platform makes: at least an owner and a name, no local path, within the platform's limit.
   let readable = false;
   try { readable = parseRemoteUrl(out) !== null; } catch { /* a broken percent escape */ }
