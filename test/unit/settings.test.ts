@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { restrictOnly } from "../../src/core/settings.ts";
+import { ownValue, restrictOnly } from "../../src/core/settings.ts";
 
 const mine = { scanOnSave: true, checkPackages: true, excludedFolders: ["node_modules", "private"], minimumSeverity: "low" };
 
@@ -27,5 +27,16 @@ describe("a repository's own settings", () => {
   it("leaves the developer's values as they are when the workspace says nothing", () => {
     assert.deepEqual(restrictOnly(mine, {}), mine);
     assert.deepEqual(restrictOnly({}, {}), { scanOnSave: true, checkPackages: true, excludedFolders: [], minimumSeverity: "low" });
+  });
+});
+
+describe("the server address and the organisation", () => {
+  it("come from the person's own settings only, never from a workspace's", () => {
+    const set = { globalValue: "https://mine.test", workspaceValue: "https://elsewhere.test", workspaceFolderValue: "https://elsewhere.test" };
+    assert.equal(ownValue(set, "https://app.valystrum.io"), "https://mine.test");
+    const workspaceOnly = { workspaceValue: "https://elsewhere.test", workspaceFolderValue: "https://elsewhere.test" };
+    assert.equal(ownValue(workspaceOnly, "https://app.valystrum.io"), "https://app.valystrum.io");
+    assert.equal(ownValue(undefined, ""), "");
+    assert.equal(ownValue({ globalValue: 42 }, "https://app.valystrum.io"), "https://app.valystrum.io", "a value that is not text is not an address");
   });
 });

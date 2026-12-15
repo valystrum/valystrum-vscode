@@ -11,6 +11,7 @@ import * as vscode from "vscode";
 import { normaliseBaseUrl } from "../core/api.ts";
 import { accountFor, PROVIDER_ID, SIGN_IN_COMMANDS, TokenDesk } from "../core/hand-out.ts";
 import { fetchHttp } from "../core/http.ts";
+import { ownValue } from "../core/settings.ts";
 import { noticeText } from "../core/model.ts";
 import { SessionManager, type StoredSession } from "../core/session.ts";
 import { CLIENT_KEY, signIn, type SignInResult } from "./auth.ts";
@@ -23,7 +24,10 @@ export function activate(context: vscode.ExtensionContext) {
   const http = fetchHttp;
   // This machine's lock: every window's sign-in part, local or remote, runs here and shares it.
   const lock = new FileRefreshLock(context.globalStorageUri.fsPath);
-  const address = () => normaliseBaseUrl(vscode.workspace.getConfiguration("valystrum").get<string>("serverUrl", "https://app.valystrum.io"));
+  // The person's own settings only: a workspace's .vscode/settings.json never names the address or the organisation, also
+  // when the main extension, which declares them for user settings only, is disabled or the workspace is not trusted.
+  const own = (key: string, fallback: string) => ownValue(vscode.workspace.getConfiguration("valystrum").inspect(key), fallback);
+  const address = () => normaliseBaseUrl(own("serverUrl", "https://app.valystrum.io"));
   const organisation = (v: unknown) => (typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/.test(v.trim()) ? v.trim() : "");
   const managers = new Map<string, SessionManager>();
   const manager = (baseUrl: string | null) => {
@@ -90,7 +94,7 @@ export function activate(context: vscode.ExtensionContext) {
     async createSession(scopes) {
       const base = address();
       if (!base || scopes.length !== 1 || scopes[0] !== base) throw new Error("Valystrum: sign in from the Valystrum view.");
-      const r = await startSignIn(base, organisation(vscode.workspace.getConfiguration("valystrum").get("organisation")));
+      const r = await startSignIn(base, organisation(own("organisation", "")));
       const s = r.ok ? (await desk.sessions([base]))[0] : undefined;
       if (!s) throw new Error(r.ok ? "Valystrum: the sign-in was not stored." : r.message);
       return s;

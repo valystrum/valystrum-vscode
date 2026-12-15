@@ -32,3 +32,11 @@ export function restrictOnly(own: RawSendSettings, workspace: RawSendSettings): 
     minimumSeverity: atLeast(mine, theirs) ? theirs : mine,
   };
 }
+
+/**
+ * The person's own value of a setting no workspace may set (the server address, the organisation): their user settings,
+ * else `fallback`. Read this way whatever scope the setting is declared with, since the editor applies a declared scope
+ * only while the extension that declares it is enabled: the sign-in part reads these without declaring them.
+ */
+export const ownValue = (inspected: { globalValue?: unknown; workspaceValue?: unknown; workspaceFolderValue?: unknown } | undefined, fallback: string): string =>
+  typeof inspected?.globalValue === "string" ? inspected.globalValue : fallback;
