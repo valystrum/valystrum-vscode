@@ -92,6 +92,8 @@ export class Controller implements vscode.Disposable {
   readonly onDidChange = new vscode.EventEmitter<void>();
   settings: Settings = readSettings();
   signedIn = false;
+  /** The id of the stored session (made at sign-in; "" for one of 0.1.1), or null when signed out. */
+  private sessionId: string | null = null;
   /** The organisation the token belongs to (GET /api/ide/session), once read. */
   organisation: IdeSession["organisation"] | null = null;
   prompts: Prompts = defaultPrompts;
@@ -204,10 +206,17 @@ export class Controller implements vscode.Disposable {
   }
 
   private async onSecretsChanged(): Promise<void> {
+    const s = await this.store.read();
     const was = this.signedIn;
-    this.signedIn = (await this.store.read()) !== null;
+    const before = this.sessionId;
+    this.signedIn = s !== null;
+    this.sessionId = s ? (s.id ?? "") : null;
     await vscode.commands.executeCommand("setContext", "valystrum.signedIn", this.signedIn);
-    if (this.signedIn && !was) { this.problem = null; void this.refreshAll(true); }
+    if (this.signedIn && was && this.sessionId !== before) {
+      // Signed in again without signing out (another account or organisation): nothing of the last one stays.
+      this.clearAll();
+      void this.refreshAll(true);
+    } else if (this.signedIn && !was) { this.problem = null; void this.refreshAll(true); }
     if (!this.signedIn && was) this.clearAll();
     this.updatePhase2();
     this.changed();
@@ -324,7 +333,7 @@ export class Controller implements vscode.Disposable {
       const before = key(f.git);
       f.git = await discoverGit(f.folder.uri);
       if (key(f.git) !== before) await f.repo.setSource(f.git?.source ?? null, f.git?.remoteProblem ?? null);
-      else if (force && !f.repo.name && f.git?.source) { await f.repo.setSource(null); await f.repo.setSource(f.git.source); }
+      else if (force && !f.repo.name) { await f.repo.setSource(null); await f.repo.setSource(f.git?.source ?? null, f.git?.remoteProblem ?? null); }
       else await f.repo.refresh();
       await this.loadRequests(f);
       await this.loadInventory(f); await this.loadCrypto(f);
@@ -371,7 +380,7 @@ export class Controller implements vscode.Disposable {
       { location: vscode.ProgressLocation.Notification, title: "Valystrum: finish signing in in your browser", cancellable: true },
       (_p, token) => {
         token.onCancellationRequested(() => cts.cancel());
-        return signIn({ context: this.context, http: this.http, baseUrl: base, organisation: this.settings.organisation, store: this.store, cancel: cts.token, openExternal: (u) => this.openExternal(u) });
+        return signIn({ context: this.context, http: this.http, baseUrl: base, organisation: this.settings.organisation, session: this.session, cancel: cts.token, openExternal: (u) => this.openExternal(u) });
       },
     );
     if (this.signingIn === cts) this.signingIn = null;
@@ -869,6 +878,7 @@ export class Controller implements vscode.Disposable {
   // ── Done ───────────────────────────────────────────────────────────────────
 
   dispose(): void {
+    this.signingIn?.cancel();
     clearInterval(this.pollTimer);
     clearTimeout(this.renderTimer);
     for (const f of this.folders.values()) { f.scan.dispose(); f.repo.dispose(); f.requests.dispose(); }

@@ -15,6 +15,8 @@ pre-release, one with an even minor number as a release.
 - One failed renewal of the access token (a 5xx answer, for example while the platform restarts) no longer signs you out: it is read as Valystrum not being reachable, and the renewal is tried again.
 - After a change of the server address, a request that was made for the old address (a dialog still open) never carries the new server's token: each session store belongs to the address it was made for.
 - Sign out after a change of the server address ends the connection on the server it was made for, and drops every offline copy of findings the workspace keeps.
+- Cancel or Sign out in the moment between approving in the browser and the server's answer is no longer undone: the sign-in stores nothing and ends the connection it was given. Closing the editor cancels a sign-in under way.
+- Signing in again without signing out first (another account or organisation) ends the previous connection on the server and clears everything of it from the editor before the new one is read.
 
 ## 0.1.1 (2026-12-15)
 

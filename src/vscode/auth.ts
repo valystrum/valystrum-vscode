@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import type { Http } from "../core/http.ts";
 import { startLoopback } from "../core/loopback.ts";
 import { authorizeUrl, clientNameFor, exchangeCode, makePkce, makeState, registerClient, type OAuthFailure } from "../core/oauth.ts";
-import type { SessionStore } from "../core/session.ts";
+import type { SessionManager } from "../core/session.ts";
 
 /** The registration is kept per server. The key changed with the name (v0.56.0): a registration made under the old branded name is never reused. */
 export const CLIENT_KEY = (baseUrl: string) => `valystrum.client2:${baseUrl}`;
@@ -33,7 +33,7 @@ function sentence(f: OAuthFailure): string {
  * exchange the code with PKCE. Nothing here logs a code, a verifier, a state or a token.
  */
 export async function signIn(p: {
-  context: vscode.ExtensionContext; http: Http; baseUrl: string; organisation: string; store: SessionStore; cancel: vscode.CancellationToken; openExternal: (uri: vscode.Uri) => Thenable<boolean>;
+  context: vscode.ExtensionContext; http: Http; baseUrl: string; organisation: string; session: SessionManager; cancel: vscode.CancellationToken; openExternal: (uri: vscode.Uri) => Thenable<boolean>;
 }): Promise<SignInResult> {
   const { context, http, baseUrl } = p;
   let clientId = context.globalState.get<string>(CLIENT_KEY(baseUrl));
@@ -80,6 +80,7 @@ export async function signIn(p: {
     if (tokens.failure.kind === "invalid_client") await context.globalState.update(CLIENT_KEY(baseUrl), undefined);
     return { ok: false, message: sentence(tokens.failure) };
   }
-  await p.store.write({ baseUrl, clientId, tokens: tokens.value, signedInAt: Date.now() });
-  return { ok: true };
+  // Cancel or Sign out while the code was exchanged: nothing is stored and the new grant is ended.
+  const stored = await p.session.replace({ id: crypto.randomUUID(), baseUrl, clientId, tokens: tokens.value, signedInAt: Date.now() }, () => p.cancel.isCancellationRequested);
+  return stored ? { ok: true } : { ok: false, message: "Sign-in cancelled.", cancelled: true };
 }

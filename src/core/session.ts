@@ -11,6 +11,8 @@ import type { Http } from "./http.ts";
 import { refreshTokens, revokeToken, type OAuthFailure, type Tokens } from "./oauth.ts";
 
 export interface StoredSession {
+  /** Made at sign-in, so what was read for one sign-in is never shown under the next. A session of 0.1.1 has none. */
+  id?: string;
   baseUrl: string;
   clientId: string;
   tokens: Tokens;
@@ -100,6 +102,21 @@ export class SessionManager {
       const s = await (this.deps.store.readAny?.() ?? this.deps.store.read());
       if (s) await this.revoke(s, s.tokens.refreshToken);
       await this.deps.store.clear();
+    });
+  }
+
+  /**
+   * Stores a new sign-in. The session it replaces (another account or organisation, or the same person again) is ended on
+   * its own server first. A sign-in that was cancelled or signed out of while its code was exchanged (`cancelled`) stores
+   * nothing and ends the grant it was given. Returns whether it was stored.
+   */
+  async replace(next: StoredSession, cancelled: () => boolean): Promise<boolean> {
+    return this.deps.lock.run(async () => {
+      if (cancelled()) { await this.revoke(next, next.tokens.refreshToken); return false; }
+      const old = await (this.deps.store.readAny?.() ?? this.deps.store.read());
+      if (old) await this.revoke(old, old.tokens.refreshToken);
+      await this.deps.store.write(next);
+      return true;
     });
   }
 

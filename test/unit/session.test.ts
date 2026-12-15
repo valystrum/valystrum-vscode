@@ -148,6 +148,22 @@ describe("the session", () => {
     assert.equal(stored, null);
   });
 
+  it("a sign-in cancelled or signed out of while its code was exchanged stores nothing and ends the grant it was given", async () => {
+    const t = make(null, () => reply(200, ""));
+    const next: StoredSession = { ...session({ accessToken: "vsi_new", refreshToken: "vsir_new" }), id: "s2" };
+    assert.equal(await t.sm.replace(next, () => true), false);
+    assert.equal(t.stored, null, "nothing is connected after Cancel or Sign out");
+    assert.deepEqual(t.http.calls.map((c) => new URLSearchParams(c.body!).get("token")), ["vsir_new"]);
+  });
+
+  it("a new sign-in ends the session it replaces, at that session's own server, and is then stored", async () => {
+    const t = make({ ...session(), baseUrl: "https://old.test", id: "s1" }, () => reply(200, ""));
+    const next: StoredSession = { ...session({ accessToken: "vsi_new", refreshToken: "vsir_new" }), id: "s2" };
+    assert.equal(await t.sm.replace(next, () => false), true);
+    assert.equal(t.stored?.id, "s2");
+    assert.deepEqual(t.http.calls.map((c) => [c.url, new URLSearchParams(c.body!).get("token")]), [["https://old.test/api/oauth/revoke", "vsir_1"]]);
+  });
+
   it("is signed out when nothing is stored", async () => {
     assert.deepEqual(await make(null, () => rotated(2)).sm.token(), { ok: false, reason: "signed_out" });
   });
