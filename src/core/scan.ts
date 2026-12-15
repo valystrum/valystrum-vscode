@@ -54,6 +54,9 @@ export class ScanController {
 
   get isScanning() { return this.inflight !== null; }
 
+  /** Whether this file waits to be sent or is being checked now. */
+  has(path: string): boolean { return this.pending.has(path) || (this.inflight?.paths.has(path) ?? false); }
+
   /** Queue a saved file. Returns at once. */
   enqueue(path: string, content: string): void {
     if (this.disposed) return;

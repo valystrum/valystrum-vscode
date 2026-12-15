@@ -9,6 +9,7 @@ import {
   CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, adviceData, aiInventoryData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, isErrorCode, packagesData, refusalError, scanData, sessionData,
   type ErrorCode, type ExceptionRequestBody, type IdeAdvice, type IdeAiInventory, type IdeCryptoInventory, type IdeException, type IdeExceptions, type IdeExplanation, type IdeFeature, type IdeFindings, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
 } from "./contract.ts";
+import { gateData, type IdeGate } from "./gate.ts";
 import type { Phase2Feature } from "./phase2.ts";
 import type { TokenSource } from "./session.ts";
 import type { V } from "./validate.ts";
@@ -164,6 +165,12 @@ export class IdeApi {
   advice(rule: string, signal?: AbortSignal): Promise<ApiResult<{ rule: string; advice: IdeAdvice | null }>> {
     const q = new URLSearchParams({ rule });
     return this.request({ method: "GET", path: `/api/ide/advice?${q}`, parse: adviceData, timeoutMs: TIMEOUT_MS.read, signal, feature: "advice" });
+  }
+
+  /** The repository's gate rule (docs/preflight-contract.md): which severities block, and where the rule comes from. Only the repository is sent. */
+  gate(ref: RepoRef, signal?: AbortSignal): Promise<ApiResult<IdeGate>> {
+    const q = new URLSearchParams(refQuery(ref));
+    return this.request({ method: "GET", path: `/api/ide/gate?${q}`, parse: gateData, timeoutMs: TIMEOUT_MS.read, signal, feature: "gate" });
   }
 
   /** Names and versions only. Never code. */

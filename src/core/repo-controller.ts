@@ -8,6 +8,7 @@ import type { ApiResult, Failure } from "./api.ts";
 import { backoffDelay } from "./backoff.ts";
 import type { IdeFindings, IdeScan, RepoRef } from "./contract.ts";
 import { toSnapshot, type Snapshot } from "./cache.ts";
+import { textHash } from "./gate.ts";
 import { isRepositoryPath } from "./paths.ts";
 import { isCommitId } from "./repo.ts";
 import {
@@ -64,7 +65,8 @@ export class RepoController {
   private etag: string | undefined;
   private source: RepoSource | null = null;
   private ci: Finding[] = [];
-  private readonly previews = new Map<string, { at: number; findings: Finding[] }>();
+  /** A saved file's check: its findings, and a fingerprint of the text that was checked (null when it was not given). */
+  private readonly previews = new Map<string, { at: number; findings: Finding[]; checked: string | null }>();
   private readonly unreadFiles = new Set<string>();
   /** Findings the server gave a path that is not inside the repository: never shown or opened, only counted. */
   private leftOutCi = 0;
@@ -186,6 +188,15 @@ export class RepoController {
   }
 
   isUnread(path: string) { return this.unreadFiles.has(path); }
+
+  /** Whether a check of the saved file answered for exactly the text with this fingerprint (gate.ts: textHash), and could read it to the end. */
+  checkedAs(path: string, hash: string): boolean {
+    const p = this.previews.get(path);
+    return !!p?.checked && !this.unreadFiles.has(path) && p.checked === hash;
+  }
+
+  /** Whether a saved file of this path was checked at all in this session (its findings replace CI's). */
+  hasPreview(path: string): boolean { return this.previews.has(path); }
   unreadPaths(): string[] { return [...this.unreadFiles]; }
 
   private forgetPreviews(): void { this.previews.clear(); this.leftOutPreviews.clear(); this.unreadFiles.clear(); this.generation++; }
@@ -221,7 +232,7 @@ export class RepoController {
       const lines = earlier.get(f.path);
       const text = (c: Finding) => { const s = scanned.get(c.key); return lines && s ? lineSpan(lines, s.line, s.endLine) : undefined; };
       const findings = previewFindings({ path: f.path, findings: f.findings, text: f.content }, at, f.cached, this.ci, ciCommit, text);
-      this.previews.set(f.path, { at, findings });
+      this.previews.set(f.path, { at, findings, checked: f.content === undefined ? null : textHash(f.content) });
     }
     this.d.onChange();
   }

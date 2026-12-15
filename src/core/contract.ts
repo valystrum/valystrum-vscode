@@ -181,7 +181,13 @@ export type IdeExceptions = Infer<typeof exceptionsData>;
  * names them "bom", "exceptions" (the request to close a finding), "explain", "ai-inventory", "crypto-inventory" and "advice".
  */
 export const IDE_FEATURES = ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory", "advice"] as const;
-export type IdeFeature = (typeof IDE_FEATURES)[number];
+/**
+ * Features this build reads ahead of the pinned contract: their routes are specified (docs/preflight-contract.md) but the
+ * platform does not serve them yet. Each is used only when the session's list names it, never probed. Once the platform
+ * ships one and the contract is pinned again, it moves to IDE_FEATURES.
+ */
+export const AHEAD_OF_CONTRACT = ["gate"] as const;
+export type IdeFeature = (typeof IDE_FEATURES)[number] | (typeof AHEAD_OF_CONTRACT)[number];
 
 /**
  * ADR-0220 amendment of 2026-12-11: the organisation the token belongs to, and the features it can use. The platform always
@@ -193,7 +199,7 @@ export type IdeSession = Infer<typeof sessionData>;
 
 /** The features a session lists that this build knows, or null when the platform did not say (an older Valystrum). */
 export function featuresOf(s: IdeSession): IdeFeature[] | null {
-  return s.features === undefined ? null : IDE_FEATURES.filter((f) => s.features!.includes(f));
+  return s.features === undefined ? null : [...IDE_FEATURES, ...AHEAD_OF_CONTRACT].filter((f) => s.features!.includes(f));
 }
 
 /** ADR-0221 read through the door: the repository's AI inventory, ordered by kind then name, at most `aiInventoryRows` (200). Read only. */
