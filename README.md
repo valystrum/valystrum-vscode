@@ -31,6 +31,10 @@ The extension never blocks typing or saving. A check runs in the background, one
 
 **Valystrum: Sign in** registers the editor with Valystrum under a neutral name, "Editor extension" (with the editor's name when it is a known one, for example "Editor extension (VS Code)"): Valystrum does not allow another program to register under its own name. Then it opens your browser on the approval page. **The page says "Unverified application"**: that is expected, because the address the answer goes to is a program running on your own computer, which Valystrum cannot verify. Continue only if you started the sign-in a moment ago. The approval page says what the editor will read, that it can send a request to close a finding, and which organisation you approve it for.
 
+### In a remote window
+
+In a remote window (Dev Containers, Remote SSH, WSL, Codespaces) the extension runs on the remote machine, because that is where the files are. The editor keeps your tokens in the keychain of your own machine, but hands them to the extension there when it needs one: the access token (15 minutes) and the refresh token (90 days) are then in the memory of a process on the remote machine, and renewals are made from it. Anyone who can read that process can use your sign-in until you sign out. Sign in from a remote window only on a machine you control. A version that keeps the refresh token on your own machine is planned ([design](docs/remote-windows.md)). The extension has not been tested in a browser (vscode.dev, Codespaces in the browser).
+
 ## What it sends and what it stores
 
 The first table has the same words as the help centre article [What the editor extension sends and what is kept](https://help.valystrum.io/developers/what-the-extension-sends-and-stores/). The full page, with what stays on your machine, is [docs/what-it-sends-and-stores.md](docs/what-it-sends-and-stores.md).
