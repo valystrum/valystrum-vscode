@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { changedLines, touchesChanged, type ChangedLines, type FileChange } from "../core/changed-lines.ts";
+import { changedLinesFor, touchesChanged, type ChangedLines, type FileChange } from "../core/changed-lines.ts";
 import type { Finding } from "../core/model.ts";
 import { branchDiff, textAt } from "./git.ts";
 
@@ -56,21 +56,23 @@ export class FolderChanges {
   /**
    * Works out the changed lines of `rel` for its text now (`text`, with `version` naming it: an open document's version).
    * A file the list does not name is unchanged, unless a saved copy of it was checked (`checked`): then it is compared all
-   * the same, since git may hide an untracked file. A file not at the merge base is new: every line counts.
+   * the same, since git may hide an untracked file. A file not at the merge base is new: every line counts. `ci` is the
+   * commit CI scanned when the file's findings are CI's (null when git cannot be asked for it), undefined when they are of
+   * the editor's own check: CI's line numbers count only while the file is still CI's text (core/changed-lines.ts).
    */
-  async read(root: vscode.Uri, rel: string, checked: boolean, version: string | null, text: () => Promise<string | null>): Promise<void> {
+  async read(root: vscode.Uri, rel: string, checked: boolean, version: string | null, text: () => Promise<string | null>, ci?: string | null): Promise<void> {
     if (this.problem || !this.base) return;
     const change = this.files.get(rel) ?? (checked ? { kind: "modified" as const, from: rel } : null);
     if (!change || change.kind === "deleted") { this.lineSets.delete(rel); return; }
-    const key = `${this.base}\n${change.kind === "added" ? "" : change.from}\n${version ?? `g${this.generation}`}`;
+    const key = `${this.base}\n${change.kind === "added" ? "" : change.from}\n${version ?? `g${this.generation}`}\n${ci === undefined ? "-" : ci ?? "?"}`;
     if (this.lineSets.get(rel)?.key === key) return;
     let lines: ChangedLines = { all: true, why: "added" };
     if (change.kind !== "added") {
-      const cacheKey = `${this.base}\n${change.from}`;
-      if (!this.baseTexts.has(cacheKey)) this.baseTexts.set(cacheKey, textAt(root, this.base, change.from));
-      const [before, now] = await Promise.all([this.baseTexts.get(cacheKey)!, text()]);
-      // A text that cannot be read is compared as new: every finding in it is shown.
-      lines = now === null ? { all: true, why: "added" } : changedLines(before, now);
+      const cached = (k: string, read: () => Promise<string | null>) => { if (!this.baseTexts.has(k)) this.baseTexts.set(k, read()); return this.baseTexts.get(k)!; };
+      const now = await text();
+      const before = now === null ? null : await cached(`${this.base}\n${change.from}`, () => textAt(root, this.base!, change.from));
+      const scanned = now === null || ci === undefined ? undefined : ci === null ? null : await cached(`ci\n${ci}\n${rel}`, () => textAt(root, ci, rel));
+      lines = changedLinesFor(before, now, scanned);
     }
     this.lineSets.set(rel, { key, lines });
   }

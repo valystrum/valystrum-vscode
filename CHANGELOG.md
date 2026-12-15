@@ -6,7 +6,7 @@ pre-release, one with an even minor number as a release.
 ## Unreleased
 
 - Findings are shown by default only on the lines your branch changed against the default branch, committed or not, and everywhere in a new file; the status bar counts those. The setting `valystrum.showOnlyChangedLines` shows every finding, and a workspace can only switch the filter off.
-- When the changed lines cannot be read, every finding is shown and the side panel says why.
+- When the changed lines cannot be read, every finding is shown and the side panel says why. A finding of the last CI scan in a file that is no longer the text CI scanned is shown, never hidden as older by a line number of another text.
 - The side panel lists the older findings of the file you have open apart, and says how many older findings it hides.
 - Will my PR pass?: a status bar item and the top of the side panel say pass, blocked or not checked, with your pipeline's gate rule from Valystrum, judging every finding of every changed file as the pipeline does. It appears only when your Valystrum offers the gate read.
 - Pass is said only when every changed file the editor can check was checked as it is now, and always with its limit: the pipeline also reads the whole diff for secrets and files the editor does not check.

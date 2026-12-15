@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { branchChanges, changedLines, isBranchName, touchesChanged, type ChangedLines } from "../../src/core/changed-lines.ts";
+import { branchChanges, changedLines, changedLinesFor, isBranchName, touchesChanged, type ChangedLines } from "../../src/core/changed-lines.ts";
 
 const lines = (c: ChangedLines) => (c.all ? "all" : [...c.lines].sort((a, b) => a - b));
 
@@ -67,6 +67,25 @@ describe("the lines a branch changed in a file", () => {
       assert.equal(B.length - c.lines.size, lcs(A, B), `${A.join("")} -> ${B.join("")}`);
       assert.ok(keptIsSubsequence(A, B, c.lines), `${A.join("")} -> ${B.join("")}`);
     }
+  });
+});
+
+describe("the lines a CI finding is judged by", () => {
+  const base = "a\nb\nc\nd";
+  const now = "a\nb\nc\nd\ne";
+  it("are the changed lines when CI scanned the text that is there now, line endings aside", () => {
+    assert.deepEqual(changedLinesFor(base, now, "a\r\nb\r\nc\r\nd\r\ne"), { all: false, lines: new Set([5]) });
+    assert.deepEqual(changedLinesFor(base, now), changedLines(base, now), "a check's findings are of the text now");
+  });
+  it("are every line when CI scanned another text, or git cannot give it: an older finding is never hidden by a line of another text", () => {
+    // CI scanned "x" on line 2; the file now has two lines more above it, so CI's line 2 says nothing about the line now.
+    const c = changedLinesFor(base, now, "a\nx\nb");
+    assert.deepEqual(c, { all: true, why: "not_ci_text" });
+    assert.equal(touchesChanged({ line: 2, endLine: null }, c), true);
+    assert.deepEqual(changedLinesFor(base, now, null), { all: true, why: "not_ci_text" });
+  });
+  it("are every line when the file cannot be read", () => {
+    assert.deepEqual(changedLinesFor(base, null, base), { all: true, why: "unread" });
   });
 });
 

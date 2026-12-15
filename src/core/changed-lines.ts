@@ -33,8 +33,24 @@ export function branchChanges(changes: readonly GitChange[], untracked: readonly
   return out;
 }
 
-/** The changed lines of a file (from 1, in its text now), or every line: a new file, or too many changes to compare. */
-export type ChangedLines = { all: true; why: "added" | "too_many_changes" } | { all: false; lines: ReadonlySet<number> };
+/**
+ * The changed lines of a file (from 1, in its text now), or every line: a new file, too many changes to compare, a text that
+ * could not be read, or findings numbered in another text than the one now.
+ */
+export type ChangedLines = { all: true; why: "added" | "too_many_changes" | "unread" | "not_ci_text" } | { all: false; lines: ReadonlySet<number> };
+
+/**
+ * The changed lines for a file's findings. The editor's own check numbers them in the text now (`ciText` undefined); CI
+ * numbers them in the commit it scanned (`ciText`, read through git; null when git cannot give it). When that text is not
+ * the text now, a CI line number says nothing about the lines now, so every line counts: a finding is shown, never hidden
+ * as older by a line number of another text.
+ */
+export function changedLinesFor(base: string | null, now: string | null, ciText?: string | null): ChangedLines {
+  if (now === null) return { all: true, why: "unread" };
+  const lf = (s: string) => s.replace(/\r\n/g, "\n");
+  if (ciText !== undefined && (ciText === null || lf(ciText) !== lf(now))) return { all: true, why: "not_ci_text" };
+  return changedLines(base, now);
+}
 
 /** Above this many lines added or removed, a file counts as changed on every line (towards showing more, never less). */
 export const MAX_EDITS = 1000;

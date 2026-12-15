@@ -14,7 +14,7 @@ import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, resolveFinding, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
 import { isManifest, linesNotRead, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
-import { inExcludedFolder, inNestedRepository, packagesMayGo, savedText, skipReason, type Skip } from "../core/paths.ts";
+import { inExcludedFolder, inNestedRepository, isSecretFileName, packagesMayGo, savedText, skipReason, type Skip } from "../core/paths.ts";
 import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
 import { credentialsSentence, isCommitId } from "../core/repo.ts";
 import { RepoController } from "../core/repo-controller.ts";
@@ -940,10 +940,15 @@ export class Controller implements vscode.Disposable {
     const root = f.git?.root;
     if (!root || !this.signedIn) { f.verdict = null; return; }
     await f.changes.update(root, f.git?.remoteName ?? null, f.repo.data?.repository.defaultBranch ?? null);
+    const commit = f.repo.data?.scan?.commitSha ?? null;
     for (const rel of new Set(f.repo.all("low", true).map((x) => x.file))) {
       const uri = fromRelative(root, rel);
       const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
-      await f.changes.read(root, rel, f.repo.hasPreview(rel), open ? `v${open.version}` : null, () => (open ? Promise.resolve(open.getText()) : this.textOf(uri)));
+      // A secrets file by its name is not read for this either: every finding in it is shown.
+      const text = isSecretFileName(rel) ? () => Promise.resolve(null) : () => (open ? Promise.resolve(open.getText()) : this.textOf(uri));
+      // CI's findings are numbered in the commit CI scanned; a check's in the text now.
+      const ci = f.repo.hasPreview(rel) ? undefined : isCommitId(commit) ? commit : null;
+      await f.changes.read(root, rel, f.repo.hasPreview(rel), open ? `v${open.version}` : null, text, ci);
     }
     f.verdict = await this.verdictOf(f);
   }
