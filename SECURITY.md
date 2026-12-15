@@ -16,7 +16,7 @@ release, listed in [CHANGELOG.md](CHANGELOG.md).
 - It sends source code only to your Valystrum's check endpoint, only for a file you saved or asked it to scan, and never a file that is a secret by its name.
 - It never sends a user name or password from a git remote's address, and sends nothing at all for a remote that carries a password or token.
 - It never decides anything in Valystrum. It can send one thing, a request to close a finding with the person's reason, which an assessor decides in Valystrum. It shows an AI provider's explanation as plain text only: no markup, no link, no script.
-- It keeps its tokens only in the editor's secret storage, and never writes a token or a file's content to a log.
+- It keeps its tokens only in the secret storage of Valystrum Sign-in, the part that runs on your own machine, and never writes a token or a file's content to a log. The part that reads your workspace, which in a remote window runs on the remote machine, gets the access token only, through the editor's authentication API after you allowed it; never the refresh token. Valystrum Sign-in's commands answer no token. Another installed extension can run them, so it can start a sign-in to the address in your settings (your browser asks you to approve it) or sign you out, and nothing more.
 - It runs no program, executes no shell command and evaluates no code. Its address setting cannot be set by a workspace, so a repository cannot point it at another server.
 - It collects no telemetry.
 

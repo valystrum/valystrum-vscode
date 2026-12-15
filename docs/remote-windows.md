@@ -1,84 +1,97 @@
 # Remote windows: keeping the long-lived token on your own machine
 
-Status: design, not built. Decided: the refresh token stays on the person's own machine. This note says what that takes,
-so it can be planned as its own release.
+Status: built in 0.1.2. The refresh token stays on the person's own machine. The manual checks before a release are in
+[remote-windows-checklist.md](remote-windows-checklist.md).
 
-## What happens today
+## Before 0.1.2
 
 The extension declares `"extensionKind": ["workspace"]`: it reads the files, the git config and the lock files of the
 workspace, so in a remote window (Dev Containers, Remote SSH, WSL, Codespaces) the editor runs it on the remote machine.
 
-- The editor's secret storage always keeps its secrets on the client side, encrypted on your own machine. But the
-  extension on the remote machine reads the stored session whenever it needs a token, so the access token (15 minutes)
-  **and the refresh token (90 days)** are held in the memory of a process on the remote machine, and renewals are made
-  from there. Anyone who can read that process (root in the container, an administrator of the SSH host) can take the
-  refresh token and use it until it is revoked.
-- The renewal lock is a file in the extension's global storage, which is on the machine the extension runs on. A local
-  window and a remote window share one stored session but not one lock, so both can renew at the same moment; the
-  platform then sees a used refresh token again and ends the sign-in. Rare, but it signs the person out.
-- The sign-in itself works: the loopback redirect runs on the remote machine and `asExternalUri` forwards its port.
-  In a browser (Codespaces in the browser, vscode.dev) this has not been tested.
+- The editor's secret storage keeps its secrets on the client side, but the extension on the remote machine read the
+  stored session whenever it needed a token, so the access token (15 minutes) **and the refresh token (90 days)** were
+  held in the memory of a process on the remote machine, and renewals were made from there. Anyone who could read that
+  process (root in the container, an administrator of the SSH host) could take the refresh token and use it until it
+  was revoked.
+- The renewal lock was a file in the extension's global storage, on the machine the extension ran on. A local window
+  and a remote window shared one stored session but not one lock, so both could renew at the same moment; the platform
+  then saw a used refresh token again and ended the sign-in.
 
-## The design
+## How it is built
 
 Two extensions, installed together, each where it belongs:
 
 | Part | Kind | Holds | Does |
 |---|---|---|---|
-| `valystrum.valystrum-sign-in` (new) | `ui`: always on your own machine | the client id and the refresh token, in its own secret storage | sign-in (loopback in your own browser, no port forwarding), renewal under its lock, sign-out and revocation |
-| `valystrum.valystrum` (today's) | `workspace`, as now | nothing that renews | everything else; asks the sign-in part for an access token for each request |
+| `valystrum.valystrum-sign-in` (`sign-in/`, `src/signin`) | `ui`: always on your own machine | the client id and the session (access and refresh token) in its own secret storage; the renewal lock in its own global storage | sign-in (loopback in your own browser, no port forwarding), renewal under its lock, sign-out and revocation |
+| `valystrum.valystrum` | `workspace`, as before | an access token, in memory | everything else |
 
-The channel between them is the editor's authentication API, not a command:
+`valystrum.valystrum` names the sign-in part in `extensionDependencies`, so installing it installs both, each on its
+own side of a remote window.
 
-- The sign-in part registers an authentication provider (`vscode.authentication.registerAuthenticationProvider`) whose
-  session is one server address and one sign-in. The session it hands out carries the **access token only**.
-- The workspace part calls `vscode.authentication.getSession("valystrum", [<server address>])` before a request. The
-  provider renews a token that is expired or about to be before it hands it out. The API has no direct way to say "this
-  token was refused" (today's `token(rejected)` after a 401); how the workspace part asks for an early renewal is
-  settled in the build. The editor carries every call between the two hosts.
-- Why not a command: any installed extension can run a command and would get the token. The authentication API asks
-  the person once before another extension may use the sign-in, and lists it under Accounts, where it can be ended.
+The channel between them is the editor's authentication API:
 
-What moves to the sign-in part: `core/oauth.ts`, `core/loopback.ts`, `core/session.ts`, `vscode/auth.ts`,
-`vscode/session-store.ts` (with the lock). What stays and changes: `core/api.ts` takes a token source with the
-`token(rejected?)` shape `SessionManager` has today, implemented in the workspace part over `getSession`; sign-in and
-sign-out commands call into the sign-in part. The `/api/ide` and OAuth requests are unchanged, so the pinned contract
-is not touched.
+- The sign-in part registers the authentication provider `valystrum`. A session is one server address (the scope, which
+  must be the address in the `valystrum.serverUrl` setting) and one sign-in, and carries the **access token only**
+  (`TokenDesk` in `src/core/hand-out.ts`). Before it hands one out, the provider renews a token that is expired or about
+  to be, under the lock. When a renewal cannot be made now (Valystrum unreachable or busy), it hands out the stored
+  access token, so the main extension says "offline" rather than "signed out".
+- The main extension reads the session with `vscode.authentication.getSession("valystrum", [<address>], { silent: true })`
+  before a request (`tokenSource` in `src/core/hand-out.ts`). After the first sign-in the editor asks the person once
+  whether it may (`createIfNone`), and lists it under Accounts.
+- After a 401 the main extension asks for an early renewal with the command `valystrum.signin.renew` and
+  `{ baseUrl, refused }`, the token that was refused. The sign-in part renews only when that is the token it holds now.
+  The answer says `{ ok: true }` or why not, and never holds a token; the main extension then reads the session again
+  through the editor.
+- The main extension's Sign in and Sign out run `valystrum.signin.signIn` (with the address and the organisation) and
+  `valystrum.signin.signOut`, so both work in a remote window. Their answers hold no token. Sign-in accepts only the
+  address the settings name, so another extension cannot start a sign-in to a server of its choice.
+- Why not a command for the token: any installed extension can run a command and would get the token. The
+  authentication API asks the person before another extension may use the sign-in.
+
+The renewal lock (`src/signin/lock.ts`) is a file in the sign-in part's global storage on the person's own machine, so
+every window there shares it, local or remote. A waiter waits until the lock is free or stale (30 seconds without a
+heartbeat); the holder touches the file every 5 seconds while it renews, so a slow renewal is never taken over. When
+the lock cannot be made at all (for example a read-only folder), the renewal runs without it.
+
+The `/api/ide` and OAuth requests are unchanged, so the pinned contract is not touched.
 
 ## What it changes for the person
 
-- In a local window both parts run on your machine, as now.
+- In a local window both parts run on your machine.
 - In a remote window only the access token reaches the remote machine, for at most 15 minutes and without the power to
-  renew. Renewals, and the lock, are on your own machine, so the two-window race above goes away.
-- Renewals leave from your own machine, not from the remote one. A Valystrum that only the remote network can reach
-  (a private address) cannot be renewed from your machine: the person is asked to sign in again. This is the one case
-  that gets worse.
-- In a browser the sign-in part would run in the browser, where it cannot open a loopback listener. It ships without a
-  browser entry, so the extension says sign-in is not available there.
-- Sign-in once more after the update: secret storage is per extension, so the new part cannot read the old session. The
-  workspace part revokes and deletes the old one on its first start.
+  renew. Renewals, and the lock, are on your own machine, so the two-window race above is gone.
+- The sign-in and the renewals leave from your own machine, not from the remote one. A Valystrum that only the remote
+  network can reach (a private address) cannot be used from a remote window. This is the one case that got worse.
+- In a browser editor the sign-in part cannot run (it needs a loopback listener and has no browser entry), so the main
+  extension says sign-in is not available there.
+- Sign in once more after the update from 0.1.1: secret storage is per extension, so the new part cannot read the old
+  session. The main extension ends the old one on its server and deletes it, with its client registration, on its
+  first start.
 
-## Risks
+## What remains
 
-- Two packages released together (Marketplace and Open VSX). `extensionDependencies` makes installing the main one
-  install the sign-in part in the right place; a version check between the two refuses an older sign-in part with a
-  sentence, as the contract version does with the server.
-- The first `getSession` shows the editor's consent dialog.
-- The provider must give a session only for the server address it was made for (finding 16 stays fixed).
+- Both packages are released together under one version (`scripts/release-info.ts` refuses a tag otherwise), but the
+  editor does not hold them to the same version on a person's machine: an older sign-in part beside a newer main
+  extension works as long as the provider id and the three commands keep their shape, which they must.
+- Another installed extension can run the sign-in part's commands: start a sign-in to the address in the settings (the
+  browser asks the person to approve it), sign the person out, or ask for a renewal, which happens only for the token
+  the sign-in part holds now. It cannot get a token from them.
+- Two windows that find the lock stale at the same moment can both take it over; the platform then sees a refresh token
+  used twice and ends the sign-in. It needs a window that died while renewing and two others renewing in the same
+  instant.
+- The editor's consent dialog cannot be passed in an automated test (a test run refuses every dialog and keeps the
+  editor's storage in memory); the host tests check that the editor refuses the session before consent, and the dialog
+  itself is on the manual checklist.
 
-## What the tests can and cannot cover
+## What the tests cover
 
-- Unit tests (node --test): the token source over a fake `getSession` (renewal on 401, refusal of another address, no
-  refresh token ever in the workspace part), and the provider's session list.
-- Host tests (`@vscode/test-electron`): a local window only. Both parts load in one local extension host, so they
-  cover the wiring, the consent path and that the workspace part's own secret storage holds no refresh token. They
-  **cannot** cover a real remote boundary: test-electron starts no container, SSH host or WSL, and no browser.
-- Before the release, by hand, once per kind that matters: a Dev Container on the founder's machine and a Remote SSH
-  host. Check in the remote machine that the extension's process holds no refresh token, that a renewal is made from
-  the local machine, and that signing out ends the grant.
-
-## Size
-
-Not a contained change: a second extension package (manifest, build, icon, publish jobs for both registries), the five
-modules above moved, a token source in the API client, and the host test harness taught to load two extensions. One
-release of its own.
+- Unit tests (node --test): `test/unit/hand-out.test.ts` (the hand-out answers only for the configured address, never
+  carries a refresh token, renews after a refusal of the token it holds and answers no token, ends the old session) and
+  `test/unit/lock.test.ts` (one renewal at a time, a stale lock taken over, a live holder kept, two session managers over
+  one store and one lock send one renewal).
+- Host tests (`@vscode/test-electron`): both parts load in one local window. They cover the wiring, that only the
+  sign-in part keeps the session, that the main extension's own secret storage stays empty, that the editor refuses the
+  session to an extension not yet allowed, and sign-in and sign-out through the sign-in part. They **cannot** cover a
+  real remote boundary: test-electron starts no container, SSH host or WSL, and no browser.
+- By hand before a release: [remote-windows-checklist.md](remote-windows-checklist.md).

@@ -5,7 +5,7 @@ See your organisation's Valystrum findings in the editor: what your pipeline's l
 > **Note**
 > The editor extension is in beta: it may change, a check of a saved file answers in about 15 seconds, and what a check finds is shown in the editor and is not a record in Valystrum. A saved file is checked in memory and is not stored.
 >
-> Install it from the Visual Studio Marketplace: search for "Valystrum" in the Extensions view, or run `code --install-extension valystrum.valystrum`. To build a package yourself, see [Build it](#build-it).
+> Install it from the Visual Studio Marketplace: search for "Valystrum" in the Extensions view, or run `code --install-extension valystrum.valystrum`. It installs **Valystrum Sign-in** (`valystrum.valystrum-sign-in`) with it: the small part that keeps your sign-in on your own machine. To build a package yourself, see [Build it](#build-it).
 
 The extension talks to the editor door of the Valystrum platform (`/api/ide`, contract version 1). The bill of materials view, the AI and cryptography inventories, the request to close a finding and Explain are inside that contract. The session says which of them your organisation can use now (its plan, and whether an owner set up an AI provider), and the extension shows only those; an older Valystrum that sends no such list answers "no such route" to what it does not have, and the extension then hides it and says so. It needs a Valystrum organisation on a plan with the Dev Pipeline (Gold or Enterprise) where an owner has left **Settings**, **Editor extension** on. The platform side is described in the help centre: [Switch the editor extension on or off](https://help.valystrum.io/developers/switch-on-the-editor-extension/), [What the editor extension sends and what is kept](https://help.valystrum.io/developers/what-the-extension-sends-and-stores/) and [See and end editor connections](https://help.valystrum.io/developers/see-and-end-editor-connections/).
 
@@ -31,9 +31,11 @@ The extension never blocks typing or saving. A check runs in the background, one
 
 **Valystrum: Sign in** registers the editor with Valystrum under a neutral name, "Editor extension" (with the editor's name when it is a known one, for example "Editor extension (VS Code)"): Valystrum does not allow another program to register under its own name. Then it opens your browser on the approval page. **The page says "Unverified application"**: that is expected, because the address the answer goes to is a program running on your own computer, which Valystrum cannot verify. Continue only if you started the sign-in a moment ago. The approval page says what the editor will read, that it can send a request to close a finding, and which organisation you approve it for.
 
+The sign-in is done by Valystrum Sign-in, which always runs on your own machine. When it is done, the editor asks once whether the Valystrum extension may use the sign-in: choose **Allow**. The sign-in is then listed under **Accounts** (Valystrum), where you can also sign out. After the update from 0.1.1 you sign in once more: the session 0.1.1 kept is ended on the server and forgotten.
+
 ### In a remote window
 
-In a remote window (Dev Containers, Remote SSH, WSL, Codespaces) the extension runs on the remote machine, because that is where the files are. The editor keeps your tokens in the keychain of your own machine, but hands them to the extension there when it needs one: the access token (15 minutes) and the refresh token (90 days) are then in the memory of a process on the remote machine, and renewals are made from it. Anyone who can read that process can use your sign-in until you sign out. Sign in from a remote window only on a machine you control. A version that keeps the refresh token on your own machine is planned ([design](docs/remote-windows.md)). The extension has not been tested in a browser (vscode.dev, Codespaces in the browser).
+In a remote window (Dev Containers, Remote SSH, WSL) the extension runs on the remote machine, because that is where the files are, and Valystrum Sign-in runs on your own machine. The refresh token (90 days), its renewals and the sign-out stay on your own machine. The extension on the remote machine gets the access token only (15 minutes), through the editor, and asks Valystrum Sign-in for a new one when it is refused; anyone who can read that process can use the access token until it expires, and nothing more. Because the sign-in and its renewals are made from your own machine, a Valystrum that only the remote network can reach (a private address) cannot be used from a remote window. A browser editor (vscode.dev, Codespaces in the browser) is not supported: the sign-in needs a program on your own machine. How it works is in [docs/remote-windows.md](docs/remote-windows.md).
 
 ## What it sends and what it stores
 
@@ -54,7 +56,7 @@ Every request carries the header `Valystrum-Ide-Contract: 1` and `Valystrum-Ide-
 
 A saved file is held in memory while it is checked, and then it is gone. A file that is a secret by its name (`.env`, keys and certificates, `.npmrc`, kubeconfig, Terraform state and variable files) is never read or sent: the extension leaves it out, and Valystrum refuses it too. Files that git ignores, files of another git repository inside this one (a clone or a submodule), files in excluded folders, empty, binary, generated and oversized files, and files of languages without rules are not sent either.
 
-Kept on your machine: your access and refresh tokens in the editor's secret storage (the operating system's keychain), never in a setting, a file or a log; the editor's registration (a client id, not a secret); and a snapshot of the last findings read for the repository, in the editor's workspace storage, so they stay visible when Valystrum cannot be reached. The snapshot holds each finding's rule, title, severity, file, line and status (with the reason and deadline of a decision), the asset and controls, the last CI scan's commit, and up to 500 packages with their advisories and licence verdicts, and no message or fix text (a rule's message can quote code). It is kept with the git remote it was read for, without any user name or password, and the sign-in it was read under, and dropped when you sign out. [What the extension sends and stores](docs/what-it-sends-and-stores.md) lists every field. Your requests to close findings and the organisation's name are read from Valystrum when needed and not stored.
+Kept on your machine: your access and refresh tokens in Valystrum Sign-in's secret storage on your own machine (the operating system's keychain), never in a setting, a file or a log, and never in the storage of the extension that reads your workspace; the editor's registration (a client id, not a secret), kept by Valystrum Sign-in; and a snapshot of the last findings read for the repository, in the editor's workspace storage, so they stay visible when Valystrum cannot be reached. The snapshot holds each finding's rule, title, severity, file, line and status (with the reason and deadline of a decision), the asset and controls, the last CI scan's commit, and up to 500 packages with their advisories and licence verdicts, and no message or fix text (a rule's message can quote code). It is kept with the git remote it was read for, without any user name or password, and the sign-in it was read under, and dropped when you sign out. [What the extension sends and stores](docs/what-it-sends-and-stores.md) lists every field. Your requests to close findings and the organisation's name are read from Valystrum when needed and not stored.
 
 There is no telemetry. The extension sends nothing anywhere except to your own Valystrum, and only after you have signed in. In a workspace you have not trusted it does nothing at all.
 
@@ -86,10 +88,13 @@ Needs Node 24 or later and git.
 npm ci
 npm run typecheck && npm run lint && npm run test:unit
 npm run test:host     # a real VS Code against a local stub of Valystrum (downloads VS Code once)
-npm run package       # dist-vsix/valystrum.vsix
+npm run package       # dist-vsix/valystrum-sign-in.vsix and dist-vsix/valystrum.vsix
 npm run verify        # all of the above
+code --install-extension dist-vsix/valystrum-sign-in.vsix
 code --install-extension dist-vsix/valystrum.vsix
 ```
+
+A package you build yourself needs both: install Valystrum Sign-in first, because the main extension depends on it and the editor would look for it in the Marketplace.
 
 How it is built and tested, and how the pinned contract is refreshed, is in [docs/development.md](docs/development.md). How it would be published, once an owner has set up the accounts, is in [docs/publishing.md](docs/publishing.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 

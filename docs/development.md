@@ -5,8 +5,9 @@
 | Folder | What is in it |
 |---|---|
 | `src/core` | Everything that does not need the editor: the `/api/ide` client, OAuth with PKCE and the loopback receiver, the session and its single-flight renewal, repository matching, the finding model, the scan queue with backoff, the package readers, the offline cache. It imports nothing from `vscode`; a lint rule and a unit test hold it to that. |
-| `src/vscode` | The thin layer that puts `src/core` into the editor: diagnostics, hover, the side panel, the status bar, commands, settings, secret storage, the git reader, MCP registration. |
+| `src/vscode` | The thin layer that puts `src/core` into the editor: diagnostics, hover, the side panel, the status bar, commands, settings, the git reader, MCP registration. |
 | `src/extension.ts` | Activation. Starts nothing until the workspace is trusted. |
+| `src/signin`, `sign-in/` | Valystrum Sign-in, the second package (`extensionKind` `ui`, always on the person's own machine): the authentication provider `valystrum`, the sign-in in the browser, secret storage and the renewal lock. `sign-in/` holds its manifest; the build writes `sign-in/dist/extension.js`. See [remote-windows.md](remote-windows.md). |
 | `test/unit` | Unit tests of `src/core` with mocked HTTP: timeouts, backoff, cancellation, the offline cache, repository matching, every refusal code. Run with Node's own test runner. |
 | `test/stub` | A local stand-in for Valystrum's OAuth and `/api/ide` endpoints, with PKCE and refresh-token reuse detection for real. |
 | `test/host` | Extension host tests: a real VS Code with the extension loaded, run against the stub, in a trusted and a restricted workspace. |
@@ -19,11 +20,11 @@ npm run typecheck     # tsc, strict
 npm run lint
 npm run test:unit
 npm run test:host     # VSCODE_TEST_VERSION=1.101.0 for the oldest supported editor
-npm run package       # dist-vsix/valystrum.vsix (package:pre for a pre-release)
+npm run package       # dist-vsix/valystrum.vsix and valystrum-sign-in.vsix (package:pre for a pre-release)
 npm run verify        # all of the above, in order
 ```
 
-The package is one bundled file, `dist/extension.js`, with no dependencies, no source maps and no tests. Look at what goes in with `npx vsce ls --tree`.
+Each package is one bundled file (`dist/extension.js`, `sign-in/dist/extension.js`), with no dependencies, no source maps and no tests. Look at what goes in with `npx vsce ls --tree`, and in `sign-in/` with `node ../node_modules/@vscode/vsce/vsce ls --tree` after `npm run package`.
 
 ## The contract
 
@@ -55,7 +56,7 @@ The platform sends line and column from 1, the end column as the first column af
 ## Rules for changes
 
 - No telemetry, no shell execution, no `eval`, no dynamic code loading. Lint refuses `child_process`, `vm` and `eval` in the extension.
-- A token is stored only in the editor's secret storage and never logged. File content is never logged.
+- A token is stored only in Valystrum Sign-in's secret storage and never logged; the main extension holds an access token in memory only. File content is never logged.
 - A new dependency needs a licence check (MIT, Apache-2.0 or BSD), an exact pinned version and a line in `THIRD_PARTY.md`. The extension has no runtime dependencies, and a new one needs a reason.
 - The beta sentences come from the platform and are not reworded: `IDE_BETA` and `IDE_PRIVACY` in `src/core/contract.ts`. A unit test compares the README and these docs against them.
 - Prose: sentence case headings, no em dashes.
