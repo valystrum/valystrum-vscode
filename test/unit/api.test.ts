@@ -115,6 +115,18 @@ describe("what goes wrong, in a sentence a person can read", () => {
     assert.equal(t.http.calls.length, 1, "no request is sent in a contract the server does not serve");
   });
 
+  it("asks again after a refresh, so one wrong answer about the versions does not block the editor until it is reloaded", async () => {
+    let served = "2";
+    const t = setup(() => ok(findings, { "valystrum-ide-contract-supported": served }));
+    await t.api.findings({ repo: "a/b" }, null, undefined);
+    assert.equal(failure(await t.api.findings({ repo: "a/b" }, null, undefined)).kind, "update_required");
+    served = "1";
+    t.api.reprobe();
+    assert.equal((await t.api.findings({ repo: "a/b" }, null, undefined)).ok, true);
+    assert.equal(t.http.calls.length, 2);
+    assert.equal(t.api.contract(), 1);
+  });
+
   it("a server that serves only older contracts than this build speaks says so", async () => {
     const t = setup(() => ok(findings, { "valystrum-ide-contract-supported": "1" }));
     const api = new IdeApi({ baseUrl: BASE, http: t.http, session: t.session, clientVersion: "9.9.9", speaks: [3] });

@@ -330,7 +330,7 @@ export class Controller implements vscode.Disposable {
   async refreshAll(force: boolean): Promise<void> {
     if (!this.signedIn || !vscode.workspace.isTrusted) return;
     // A person's own refresh asks again what this Valystrum offers: it may have been updated since a route answered "no such route".
-    if (force) { this.api?.unavailable.clear(); this.adviceBook?.forget(); await this.loadSession(); }
+    if (force) { this.api?.reprobe(); this.adviceBook?.forget(); await this.loadSession(); }
     else if (this.api && sessionStale(this.api.features, this.sessionReadAt)) await this.loadSession();
     for (const f of this.folders.values()) {
       if (!force && Date.now() - f.lastRead < POLL_MS) continue;

@@ -124,6 +124,9 @@ export class IdeApi {
     });
   }
 
+  /** A person's own refresh: ask the server again which contract versions and routes it serves; it may have been updated. */
+  reprobe(): void { this.supported = []; this.unavailable.clear(); }
+
   /** A sign-out or another account: what the old session listed no longer holds. */
   forgetSession(): void { this.features = null; }
 
