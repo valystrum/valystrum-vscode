@@ -59,8 +59,12 @@ The `/api/ide` and OAuth requests are unchanged, so the pinned contract is not t
 ## What it changes for the person
 
 - In a local window both parts run on your machine.
-- In a remote window only the access token reaches the remote machine, for at most 15 minutes and without the power to
-  renew. Renewals, and the lock, are on your own machine, so the two-window race above is gone.
+- In a remote window the remote machine never holds the refresh token or the renewal lock. Renewals, and the lock, are
+  on your own machine, so the two-window race above is gone. While the window is connected, the remote side can still
+  obtain access tokens (each lasting at most 15 minutes) through the editor, for an extension the person allowed: the
+  provider renews on demand. So someone in control of the remote machine (who can change the extension there) can
+  collect fresh access tokens for as long as the window stays connected. Disconnecting or closing the window, or
+  signing out, ends that.
 - The sign-in and the renewals leave from your own machine, not from the remote one. A Valystrum that only the remote
   network can reach (a private address) cannot be used from a remote window. This is the one case that got worse.
 - In a browser editor the sign-in part cannot run (it needs a loopback listener and has no browser entry), so the main
