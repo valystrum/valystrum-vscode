@@ -125,7 +125,7 @@ describe("a repository inside the repository", () => {
 
 describe("which manifests' package names may be sent", () => {
   const ex = ["node_modules", "vendor"];
-  const at = (rel: string, over: Partial<{ repository: boolean; credentials: boolean }> = {}) => ({ rel, repository: true, credentials: false, ...over });
+  const at = (rel: string, over: Partial<{ repository: boolean; credentials: boolean; nested: boolean }> = {}) => ({ rel, repository: true, credentials: false, nested: false, ...over });
   it("a manifest of a repository that is open", () => {
     assert.equal(packagesMayGo(at("package.json"), ex), true);
     assert.equal(packagesMayGo(at("apps/web/package.json"), ex), true);
@@ -141,5 +141,9 @@ describe("which manifests' package names may be sent", () => {
   });
   it("never one of a repository whose remote carries credentials", () => {
     assert.equal(packagesMayGo(at("package.json", { credentials: true }), ex), false);
+  });
+  it("never one of another repository inside the open one (a clone or a submodule), whatever the open one's remote says", () => {
+    assert.equal(packagesMayGo(at("libs/vendored/package.json", { nested: true }), ex), false);
+    assert.equal(packagesMayGo(at("libs/vendored/package.json", { nested: true, credentials: false }), ex), false);
   });
 });

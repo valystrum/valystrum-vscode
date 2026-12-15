@@ -678,6 +678,12 @@ export class Controller implements vscode.Disposable {
     }
   }
 
+  /** Whether a folder of the repository (relative to its top folder) has a `.git` of its own: another repository inside it. */
+  private hasGit(f: FolderState): (relDir: string) => Promise<boolean> {
+    const root = f.git?.root ?? f.folder.uri;
+    return (dir) => Promise.resolve(vscode.workspace.fs.stat(vscode.Uri.joinPath(root, ...dir.split("/"), ".git"))).then(() => true, () => false);
+  }
+
   /** Why this file is not sent, as a sentence, or null. Names and sizes first; the file's text is read only after those pass. */
   private async skip(f: FolderState, uri: vscode.Uri, rel: string, read: () => string): Promise<string | null> {
     const why = skipReason(rel, this.settings.excludedFolders, read);
@@ -685,8 +691,7 @@ export class Controller implements vscode.Disposable {
       return ({ secret_name: "it is a secrets file by its name", bad_path: "its path is not inside the repository", excluded_folder: "it is in an excluded folder", not_scannable: "Valystrum has no rules for this kind of file", too_large: `it is over ${LIMITS.fileBytes.toLocaleString("en-GB")} bytes`, binary: "it is not a text file", generated: "it is generated", empty: "it is empty" } as const)[why];
     }
     const root = f.git?.root ?? f.folder.uri;
-    const hasGit = (dir: string) => Promise.resolve(vscode.workspace.fs.stat(vscode.Uri.joinPath(root, ...dir.split("/"), ".git"))).then(() => true, () => false);
-    if (await inNestedRepository(rel, hasGit)) return "it belongs to another git repository inside this folder";
+    if (await inNestedRepository(rel, this.hasGit(f))) return "it belongs to another git repository inside this folder";
     const ignored = await isIgnored(uri, root);
     if (f.gitUnknown !== (ignored === "unknown")) { f.gitUnknown = ignored === "unknown"; this.changed(); }
     if (ignored === "ignored") return "git ignores it";
@@ -739,7 +744,7 @@ export class Controller implements vscode.Disposable {
     if (doc.uri.scheme !== "file" || !isManifest(doc.uri.path) || !this.packages) return;
     const key = doc.uri.toString();
     const at = this.folderOf(doc.uri);
-    const where = at && { rel: at.rel, repository: at.f.git !== null, credentials: at.f.git?.remoteProblem === "credentials" };
+    const where = at && { rel: at.rel, repository: at.f.git !== null, credentials: at.f.git?.remoteProblem === "credentials", nested: await inNestedRepository(at.rel, this.hasGit(at.f)) };
     if (!this.signedIn || !this.settings.checkPackages || !vscode.workspace.isTrusted || !packagesMayGo(where, this.settings.excludedFolders)) { this.packageDiagnostics.delete(doc.uri); return; }
     this.packageChecks.get(key)?.abort();
     clearTimeout(this.packageRetry.get(key));

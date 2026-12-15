@@ -56,10 +56,12 @@ export function inExcludedFolder(relPath: string, excludedFolders: readonly stri
 
 /**
  * Whether the package names of a manifest may be sent: only for one inside a git repository of an open folder, whose
- * remote carries no credentials, and not in an excluded folder. `at` is null for a file outside every open folder.
+ * remote carries no credentials, not in an excluded folder, and not of another repository inside it (`nested`, a clone or
+ * a submodule: its own remote and settings were never read, so the open repository's cannot decide for it). `at` is null
+ * for a file outside every open folder.
  */
-export function packagesMayGo(at: { rel: string; repository: boolean; credentials: boolean } | null, excludedFolders: readonly string[]): boolean {
-  return at !== null && at.repository && !at.credentials && !inExcludedFolder(at.rel, excludedFolders);
+export function packagesMayGo(at: { rel: string; repository: boolean; credentials: boolean; nested: boolean } | null, excludedFolders: readonly string[]): boolean {
+  return at !== null && at.repository && !at.credentials && !at.nested && !inExcludedFolder(at.rel, excludedFolders);
 }
 
 /** Why this file is not sent, or null when it may be. `text` is the saved file's content, read only after the name checks pass. */
