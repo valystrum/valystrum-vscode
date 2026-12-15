@@ -216,8 +216,8 @@ export class RepoController {
       if (!isRepositoryPath(f.path)) { this.leftOutPreviews.set(f.path, f.findings.length); continue; }
       this.unreadFiles.delete(f.path);
       // CI's text is known only from the commit it scanned, read through git. Without it (a pull request's merge commit is
-      // never on this machine) nothing is matched and every finding is shown as new: the editor's own copy of the line
-      // cannot say what CI scanned.
+      // never on this machine) the editor carries no CI status over and such a finding is shown as new: the editor's own
+      // copy of the line cannot say what CI scanned. A finding the server matched itself (p.finding) keeps its status.
       const lines = earlier.get(f.path);
       const text = (c: Finding) => { const s = scanned.get(c.key); return lines && s ? lineSpan(lines, s.line, s.endLine) : undefined; };
       const findings = previewFindings({ path: f.path, findings: f.findings, text: f.content }, at, f.cached, this.ci, ciCommit, text);

@@ -100,8 +100,10 @@ export const isQuiet = (f: Finding) => f.suppressed || (f.register !== null && Q
  * (deadline, the reason for an accepted risk) comes with it and the finding moves to where the saved file has it now: a
  * moved line keeps its status, a changed line comes back as new. A finding over several lines (line to endLine) matches
  * only when every one of its lines is the same. Identical lines are paired one to one, nearest line first; one more copy
- * than CI knows comes back as new. Without both texts nothing is matched, and every finding is new. This is the
- * re-anchoring of plan section 4, item 3.
+ * than CI knows comes back as new. Without both texts nothing is carried over, and every finding the server did not
+ * match itself is new. A finding the server matched to one it holds (`p.finding`, an accepted risk or a false positive
+ * decided in Valystrum) keeps that status without any text: only the editor's own carry-over needs both texts. This is
+ * the re-anchoring of plan section 4, item 3.
  *
  * `file.text` is the text that was checked; `earlier(f)` is the text of a CI finding's lines in the commit CI scanned
  * (lineSpan), read through git (repo-controller.ts), or undefined when that commit is not on this machine.
