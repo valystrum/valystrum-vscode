@@ -12,7 +12,7 @@ import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
 import { isManifest, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
-import { inExcludedFolder, savedText, skipReason } from "../core/paths.ts";
+import { inExcludedFolder, inNestedRepository, savedText, skipReason } from "../core/paths.ts";
 import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
 import { credentialsSentence } from "../core/repo.ts";
 import { RepoController } from "../core/repo-controller.ts";
@@ -674,7 +674,10 @@ export class Controller implements vscode.Disposable {
     if (why) {
       return ({ secret_name: "it is a secrets file by its name", bad_path: "its path is not inside the repository", excluded_folder: "it is in an excluded folder", not_scannable: "Valystrum has no rules for this kind of file", too_large: `it is over ${LIMITS.fileBytes.toLocaleString("en-GB")} bytes`, binary: "it is not a text file", generated: "it is generated", empty: "it is empty" } as const)[why];
     }
-    const ignored = await isIgnored(uri, f.git?.root ?? f.folder.uri);
+    const root = f.git?.root ?? f.folder.uri;
+    const hasGit = (dir: string) => Promise.resolve(vscode.workspace.fs.stat(vscode.Uri.joinPath(root, ...dir.split("/"), ".git"))).then(() => true, () => false);
+    if (await inNestedRepository(rel, hasGit)) return "it belongs to another git repository inside this folder";
+    const ignored = await isIgnored(uri, root);
     if (f.gitUnknown !== (ignored === "unknown")) { f.gitUnknown = ignored === "unknown"; this.changed(); }
     if (ignored === "ignored") return "git ignores it";
     if (ignored === "unknown") return "the editor's git has not opened this repository, so it cannot say whether git ignores the file";

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { batches, ignoreAnswer, savedText, isRepositoryPath, isScannableName, isSecretFileName, skipReason } from "../../src/core/paths.ts";
+import { batches, ignoreAnswer, inNestedRepository, savedText, isRepositoryPath, isScannableName, isSecretFileName, skipReason } from "../../src/core/paths.ts";
 
 describe("files that are secrets by name are never read", () => {
   for (const n of [".env", ".env.local", "prod.env", ".envrc", "server.pem", "id_rsa", "a/b/key.p12", ".npmrc", "kubeconfig", "dev.kubeconfig", "service-account-prod.json", "terraform.tfstate", "prod.tfvars", "credentials.json", "secrets.yaml", "x.secret"]) {
@@ -85,5 +85,21 @@ describe("the text Scan changed files sends", () => {
     assert.equal(await savedText({ isDirty: true, getText: () => "const UNSAVED = 1;" }, disk), "const SAVED = 1;");
     assert.equal(await savedText({ isDirty: false, getText: () => "const SAVED = 1;" }, async () => assert.fail("no read")), "const SAVED = 1;");
     assert.equal(await savedText(undefined, disk), "const SAVED = 1;");
+  });
+});
+
+describe("a repository inside the repository", () => {
+  const withGit = (dirs: string[]) => { const asked: string[] = []; return { asked, has: async (d: string) => { asked.push(d); return dirs.includes(d); } }; };
+  it("keeps its files from being sent under the outer repository's name, a submodule too", async () => {
+    const g = withGit(["clients/other"]);
+    assert.equal(await inNestedRepository("clients/other/src/key.ts", g.has), true);
+    assert.deepEqual(g.asked, ["clients/other/src", "clients/other"], "from the file up, stopping at the first .git");
+    assert.equal(await inNestedRepository("clients/other/README.ts", withGit(["clients/other"]).has), true);
+  });
+  it("is not found for a file of the repository itself, which needs no other look", async () => {
+    assert.equal(await inNestedRepository("src/a.ts", withGit([]).has), false);
+    const top = withGit(["src"]);
+    assert.equal(await inNestedRepository("a.ts", top.has), false);
+    assert.deepEqual(top.asked, [], "a file in the top folder asks nothing: the top folder's own .git is the repository");
   });
 });

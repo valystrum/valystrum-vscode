@@ -68,6 +68,16 @@ export function skipReason(relPath: string, excludedFolders: readonly string[], 
   return null;
 }
 
+/**
+ * Whether a file belongs to another repository inside this one (a clone or a submodule in a subfolder): a folder between
+ * the file and the repository's top folder has a `.git` of its own. Such a file is not sent under this repository's name.
+ */
+export async function inNestedRepository(relPath: string, hasGit: (relDir: string) => Promise<boolean>): Promise<boolean> {
+  const dirs = relPath.split("/").slice(0, -1);
+  for (let i = dirs.length; i > 0; i--) if (await hasGit(dirs.slice(0, i).join("/"))) return true;
+  return false;
+}
+
 /** A file's saved text: the editor's copy only when it has no unsaved changes, else the file on disk. */
 export async function savedText(open: { isDirty: boolean; getText(): string } | undefined, fromDisk: () => Promise<string>): Promise<string> {
   return open && !open.isDirty ? open.getText() : fromDisk();
