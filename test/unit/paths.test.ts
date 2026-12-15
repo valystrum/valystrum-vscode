@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { batches, ignoreAnswer, isRepositoryPath, isScannableName, isSecretFileName, skipReason } from "../../src/core/paths.ts";
+import { batches, ignoreAnswer, savedText, isRepositoryPath, isScannableName, isSecretFileName, skipReason } from "../../src/core/paths.ts";
 
 describe("files that are secrets by name are never read", () => {
   for (const n of [".env", ".env.local", "prod.env", ".envrc", "server.pem", "id_rsa", "a/b/key.p12", ".npmrc", "kubeconfig", "dev.kubeconfig", "service-account-prod.json", "terraform.tfstate", "prod.tfvars", "credentials.json", "secrets.yaml", "x.secret"]) {
@@ -76,5 +76,14 @@ describe("whether git ignores a file", () => {
     // The git it has opened is another repository (a parent that never read this one's .gitignore).
     assert.equal(await ignoreAnswer(repo(false, "/w"), "/w/repo", "/w/repo/svc/local.yaml"), "unknown");
     assert.equal(await ignoreAnswer({ root: "/w/repo", checkIgnore: async () => { throw new Error("git failed"); } }, "/w/repo", "/w/repo/a.ts"), "unknown");
+  });
+});
+
+describe("the text Scan changed files sends", () => {
+  it("is the saved file: an open file with unsaved changes is read from disk", async () => {
+    const disk = async () => "const SAVED = 1;";
+    assert.equal(await savedText({ isDirty: true, getText: () => "const UNSAVED = 1;" }, disk), "const SAVED = 1;");
+    assert.equal(await savedText({ isDirty: false, getText: () => "const SAVED = 1;" }, async () => assert.fail("no read")), "const SAVED = 1;");
+    assert.equal(await savedText(undefined, disk), "const SAVED = 1;");
   });
 });

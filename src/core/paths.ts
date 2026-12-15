@@ -63,6 +63,11 @@ export function skipReason(relPath: string, excludedFolders: readonly string[], 
   return null;
 }
 
+/** A file's saved text: the editor's copy only when it has no unsaved changes, else the file on disk. */
+export async function savedText(open: { isDirty: boolean; getText(): string } | undefined, fromDisk: () => Promise<string>): Promise<string> {
+  return open && !open.isDirty ? open.getText() : fromDisk();
+}
+
 /** What git says of a file. `unknown` (no repository to ask) is never read as "not ignored": such a file is not sent. */
 export type IgnoreAnswer = "ignored" | "not_ignored" | "unknown";
 

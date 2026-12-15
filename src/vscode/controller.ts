@@ -12,7 +12,7 @@ import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
 import { isManifest, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
-import { skipReason } from "../core/paths.ts";
+import { savedText, skipReason } from "../core/paths.ts";
 import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
 import { credentialsSentence } from "../core/repo.ts";
 import { RepoController } from "../core/repo-controller.ts";
@@ -443,7 +443,8 @@ export class Controller implements vscode.Disposable {
       if (files.length >= MAX_CHANGED_FILES) { skipped++; continue; }
       let text: string | null = null;
       const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === p.uri.toString());
-      const read = async () => text ??= open ? open.getText() : new TextDecoder().decode(await vscode.workspace.fs.readFile(p.uri));
+      // What is typed and not saved is sent only by Scan this file, never by this command.
+      const read = async () => text ??= await savedText(open, async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(p.uri)));
       try {
         // The name and size checks come first and do not read the file; a file that is not sent is never read.
         const pre = skipReason(p.rel, this.settings.excludedFolders, () => "x");
@@ -646,9 +647,11 @@ export class Controller implements vscode.Disposable {
     void this.checkPackagesOf(doc);
     if (!hit || !this.settings.scanOnSave) return;
     this.savedThisSession.set(doc.uri.toString(), doc.uri);
+    // The saved text, taken before the first wait: what is typed after the save is not sent with it.
+    const text = doc.getText();
     void (async () => {
-      if (await this.skip(hit.f, doc.uri, hit.rel, () => doc.getText())) return;
-      hit.f.scan.enqueue(hit.rel, doc.getText());
+      if (await this.skip(hit.f, doc.uri, hit.rel, () => text)) return;
+      hit.f.scan.enqueue(hit.rel, text);
     })();
   }
 
