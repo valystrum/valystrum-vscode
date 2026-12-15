@@ -49,6 +49,9 @@ export type TokenAnswer =
   | { ok: false; reason: "unreachable" }
   | { ok: false; reason: "rate_limited"; retryAfterSec: number };
 
+/** Where a request gets its access token: the session itself, or (in the workspace part) the sign-in part through the editor. */
+export interface TokenSource { token(rejected?: string): Promise<TokenAnswer> }
+
 /** An access token is renewed when it has less than this left, so a call never starts with one about to end. */
 const RENEW_BEFORE_MS = 60_000;
 

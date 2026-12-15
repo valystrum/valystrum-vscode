@@ -10,7 +10,7 @@ import {
   type ErrorCode, type ExceptionRequestBody, type IdeAdvice, type IdeAiInventory, type IdeCryptoInventory, type IdeException, type IdeExceptions, type IdeExplanation, type IdeFeature, type IdeFindings, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
 } from "./contract.ts";
 import type { Phase2Feature } from "./phase2.ts";
-import type { SessionManager } from "./session.ts";
+import type { TokenSource } from "./session.ts";
 import type { V } from "./validate.ts";
 
 export type FailureKind =
@@ -90,10 +90,10 @@ export class IdeApi {
    */
   features: readonly IdeFeature[] | null = null;
 
-  private readonly deps: { baseUrl: string; http: Http; session: SessionManager; clientVersion: string };
+  private readonly deps: { baseUrl: string; http: Http; session: TokenSource; clientVersion: string };
   private readonly speaks: readonly number[];
   /** `speaks` is every contract version this build can read, newest preferred; tests give another list. */
-  constructor(deps: { baseUrl: string; http: Http; session: SessionManager; clientVersion: string; speaks?: readonly number[] }) {
+  constructor(deps: { baseUrl: string; http: Http; session: TokenSource; clientVersion: string; speaks?: readonly number[] }) {
     this.deps = deps;
     this.speaks = deps.speaks ?? SPEAKS;
   }
