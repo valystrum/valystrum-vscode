@@ -158,7 +158,7 @@ describe("the hover", () => {
 describe("the offline cache", () => {
   const d = data();
   it("keeps no code: no message and no fix hint of a finding is stored", () => {
-    const s = toSnapshot({ baseUrl: "https://x.test", remote: "https://x.test/acme/web", repo: "acme/web", branch: "main", data: d, now: 5 });
+    const s = toSnapshot({ baseUrl: "https://x.test", session: "s1", remote: "https://x.test/acme/web", repo: "acme/web", branch: "main", data: d, now: 5 });
     const text = JSON.stringify(s);
     assert.ok(!text.includes("req.body.name"), "the message quoted code");
     assert.ok(!text.includes("parameterised query"));
@@ -168,10 +168,10 @@ describe("the offline cache", () => {
     assert.equal(s.data.findings[0]!.line, 10);
   });
   it("reads back what it stored, and nothing else", () => {
-    const stored = JSON.parse(JSON.stringify(toSnapshot({ baseUrl: "https://x.test", remote: "https://x.test/acme/web", repo: "acme/web", branch: null, data: d, now: 5 })));
+    const stored = JSON.parse(JSON.stringify(toSnapshot({ baseUrl: "https://x.test", session: "s1", remote: "https://x.test/acme/web", repo: "acme/web", branch: null, data: d, now: 5 })));
     assert.equal(readSnapshot(stored)?.repo, "acme/web");
     assert.equal(readSnapshot(stored)?.branch, null);
-    for (const bad of [null, 1, "x", {}, { ...stored, v: 2 }, { ...stored, data: { nope: 1 } }, { ...stored, savedAt: "x" }, { ...stored, branch: 3 }, { ...stored, remote: undefined }]) assert.equal(readSnapshot(bad), null);
+    for (const bad of [null, 1, "x", {}, { ...stored, v: 1 }, { ...stored, session: undefined }, { ...stored, data: { nope: 1 } }, { ...stored, savedAt: "x" }, { ...stored, branch: 3 }, { ...stored, remote: undefined }]) assert.equal(readSnapshot(bad), null);
   });
   it("is bounded", () => {
     const many = data({ findings: Array.from({ length: 5000 }, (_, i) => ({ ...d.findings[0]!, line: i + 1 })) });

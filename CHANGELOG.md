@@ -17,6 +17,7 @@ pre-release, one with an even minor number as a release.
 - Sign out after a change of the server address ends the connection on the server it was made for, and drops every offline copy of findings the workspace keeps.
 - Cancel or Sign out in the moment between approving in the browser and the server's answer is no longer undone: the sign-in stores nothing and ends the connection it was given. Closing the editor cancels a sign-in under way.
 - Signing in again without signing out first (another account or organisation) ends the previous connection on the server and clears everything of it from the editor before the new one is read.
+- The offline copy of findings is tied to the sign-in it was read under: another account or organisation never sees it, also when its own read is refused or Valystrum cannot be reached. Sign out drops the copies of every folder of the workspace, and a workspace opened while signed out drops what is left. A copy made by 0.1.1 is not shown.
 
 ## 0.1.1 (2026-12-15)
 

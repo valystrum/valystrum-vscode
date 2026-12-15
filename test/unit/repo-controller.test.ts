@@ -23,6 +23,7 @@ function rig(answer: (name: string, branch: string | null, etag: string | undefi
   let changes = 0;
   const c = new RepoController({
     baseUrl: BASE,
+    session: () => "s1",
     findings: async (ref, b, e) => { const n = "remote" in ref ? ref.remote : ref.repo; asked.push({ name: n, etag: e }); return answer(n, b, e, asked.length); },
     store: { load: () => snap, save: (s) => saved.push(s) },
     onChange: () => { changes++; },
@@ -139,7 +140,7 @@ describe("offline, refused, delayed", () => {
     assert.equal(r.asked.length, 4);
   });
   it("starts from the stored snapshot (without code) when the first read fails, and says since when it was read", async () => {
-    const snap = toSnapshot({ baseUrl: BASE, remote: "https://git.test/acme/web", repo: "acme/web", branch: null, data: data(), now: 1_234 });
+    const snap = toSnapshot({ baseUrl: BASE, session: "s1", remote: "https://git.test/acme/web", repo: "acme/web", branch: null, data: data(), now: 1_234 });
     const r = rig(() => fail("offline"), snap, { maxAttempts: 0 });
     await r.c.setSource({ remote: "https://git.test/acme/web", branch: null });
     assert.equal(r.c.state.kind, "offline");
@@ -148,11 +149,12 @@ describe("offline, refused, delayed", () => {
     assert.equal(r.c.all()[0]!.message, "", "the stored copy holds no message");
     assert.equal(r.asked[0]!.etag, undefined, "a 304 must never confirm a snapshot without messages");
   });
-  it("ignores a snapshot of another server or another repository or branch", async () => {
+  it("ignores a snapshot of another server, another sign-in, or another repository or branch", async () => {
     for (const snap of [
-      toSnapshot({ baseUrl: "https://other.test", remote: "https://git.test/acme/web", repo: "acme/web", branch: null, data: data(), now: 1 }),
-      toSnapshot({ baseUrl: BASE, remote: "https://git.test/acme/other", repo: "acme/other", branch: null, data: data(), now: 1 }),
-      toSnapshot({ baseUrl: BASE, remote: "https://git.test/acme/web", repo: "acme/web", branch: "dev", data: data(), now: 1 }),
+      toSnapshot({ baseUrl: "https://other.test", session: "s1", remote: "https://git.test/acme/web", repo: "acme/web", branch: null, data: data(), now: 1 }),
+      toSnapshot({ baseUrl: BASE, session: "s0", remote: "https://git.test/acme/web", repo: "acme/web", branch: null, data: data(), now: 1 }),
+      toSnapshot({ baseUrl: BASE, session: "s1", remote: "https://git.test/acme/other", repo: "acme/other", branch: null, data: data(), now: 1 }),
+      toSnapshot({ baseUrl: BASE, session: "s1", remote: "https://git.test/acme/web", repo: "acme/web", branch: "dev", data: data(), now: 1 }),
     ]) {
       const r = rig(() => fail("offline"), snap, { maxAttempts: 0 });
       await r.c.setSource({ remote: "https://git.test/acme/web", branch: null });
@@ -174,12 +176,30 @@ describe("offline, refused, delayed", () => {
     await new Promise((x) => setTimeout(x, 50));
     assert.equal(r.asked.length, 1);
   });
+  it("shows the next account or organisation nothing of the last one's snapshot, refused or offline", async () => {
+    const snap = toSnapshot({ baseUrl: BASE, session: "orgA", remote: "https://git.test/acme/web", repo: "acme/web", branch: null, data: data(), now: 1 });
+    for (const answer of [fail("offline"), fail("refused")]) {
+      const r = rig(() => answer, snap, { maxAttempts: 0, session: () => "orgB" });
+      await r.c.setSource({ remote: "https://git.test/acme/web", branch: null });
+      assert.deepEqual(r.c.all(), []);
+      assert.equal(r.c.name, null);
+    }
+    const old = rig(() => fail("offline"), snap, { maxAttempts: 0, session: () => "" });
+    await old.c.setSource({ remote: "https://git.test/acme/web", branch: null });
+    assert.deepEqual(old.c.all(), [], "a sign-in without an id (0.1.1) shows no snapshot");
+  });
+  it("keeps no snapshot without a sign-in id to tie it to", async () => {
+    const r = rig(() => okR(data()), null, { session: () => null });
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    assert.equal(r.saved.length, 0);
+  });
   it("saves a snapshot of every full read", async () => {
     const r = rig(() => okR(data()));
     await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
     assert.equal(r.saved.length, 1);
     assert.equal(r.saved[0]!.repo, "acme/web", "the name Valystrum gave");
     assert.equal(r.saved[0]!.remote, "https://git.test/a/b");
+    assert.equal(r.saved[0]!.session, "s1", "tied to the sign-in it was read under");
     assert.ok(!JSON.stringify(r.saved[0]).includes('"message":"M"'));
   });
   it("forgets everything on reset (signed out)", async () => {

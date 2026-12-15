@@ -39,6 +39,8 @@ export interface RepoSource {
 
 export interface RepoControllerDeps {
   baseUrl: string;
+  /** The id of the sign-in now (null or "" when there is none to tie a snapshot to): a snapshot is used only under its own. */
+  session(): string | null;
   findings(ref: RepoRef, branch: string | null, etag: string | undefined, signal?: AbortSignal): Promise<ApiResult<IdeFindings>>;
   store: SnapshotStore;
   onChange(): void;
@@ -85,7 +87,8 @@ export class RepoController {
     this.name = null; this.etag = undefined; this.previews.clear(); this.unreadFiles.clear();
     if (!src) { this.state = problem === "credentials" ? { kind: "remote_credentials" } : { kind: "no_remote" }; this.data = null; this.ci = []; this.d.onChange(); return; }
     const snap = this.d.store.load();
-    if (snap && snap.baseUrl === this.d.baseUrl && snap.remote === src.remote && snap.branch === src.branch) {
+    const session = this.d.session();
+    if (snap && session && snap.session === session && snap.baseUrl === this.d.baseUrl && snap.remote === src.remote && snap.branch === src.branch) {
       this.useData(snap.data, snap.savedAt);
       this.name = snap.repo;
     } else { this.data = null; this.ci = []; this.readAt = null; }
@@ -110,7 +113,8 @@ export class RepoController {
       this.name = r.data.repository.fullName;
       this.etag = r.etag;
       this.useData(r.data, this.now());
-      this.d.store.save(toSnapshot({ baseUrl: this.d.baseUrl, remote: this.source.remote, repo: this.name, branch: this.source.branch, data: r.data, now: this.now() }));
+      const session = this.d.session();
+      if (session) this.d.store.save(toSnapshot({ baseUrl: this.d.baseUrl, session, remote: this.source.remote, repo: this.name, branch: this.source.branch, data: r.data, now: this.now() }));
       this.state = { kind: "ready" };
       this.d.onChange();
       return;

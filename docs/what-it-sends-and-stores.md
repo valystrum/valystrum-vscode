@@ -64,7 +64,7 @@ You can see and end every connection under **Settings**, **Editor extension** in
 |---|---|---|
 | The access and refresh tokens | The editor's secret storage (the operating system's keychain) | Never in a setting, a file or a log. **Sign out** ends the connection on the server and deletes them. |
 | The editor's registration with Valystrum (a client id) | The editor's global state | Not a secret. Registering again is harmless. |
-| The last findings read for a repository | The editor's workspace storage | So findings stay visible when Valystrum cannot be reached, with the time they were read. Stored **without** the finding's message and fix text, so no line of code that a message quotes is kept. Kept with the remote (no user name or password) and the branch they were read for, and dropped when you sign out. |
+| The last findings read for a repository | The editor's workspace storage | So findings stay visible when Valystrum cannot be reached, with the time they were read. Stored **without** the finding's message and fix text, so no line of code that a message quotes is kept. Kept with the remote (no user name or password) and the branch they were read for, and with the sign-in they were read under, so they are never shown to another account or organisation. Dropped when you sign out, for every folder of the workspace. |
 | A note that the beta wording was shown | The editor's global state | |
 
 Your requests to close findings, an explanation, the advice for a rule, the bill of materials, the AI and cryptography inventories and the organisation's name are read from Valystrum when needed and are kept in memory only. There is no telemetry, and the extension writes no log that holds a token or a file's content.

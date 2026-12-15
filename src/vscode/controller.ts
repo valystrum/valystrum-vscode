@@ -160,6 +160,8 @@ export class Controller implements vscode.Disposable {
     this.pollTimer = setInterval(() => { if (vscode.window.state.focused) void this.refreshAll(false); }, POLL_MS);
     this.pollTimer.unref?.();
     await this.onSecretsChanged();
+    // Copies kept from a session that ended while this workspace was closed.
+    if (!this.signedIn) this.dropSnapshots();
     await this.syncFolders();
     for (const e of vscode.window.visibleTextEditors) void this.checkPackagesOf(e.document);
   }
@@ -254,6 +256,7 @@ export class Controller implements vscode.Disposable {
     const crypto = new CryptoInventory({ read: (ref, signal) => api.cryptoInventory(ref, signal), onChange: () => { this.updatePhase2(); this.changed(); } });
     const repo: RepoController = new RepoController({
       baseUrl: this.settings.baseUrl!,
+      session: () => this.sessionId,
       findings: (ref, branch, etag, signal) => api.findings(ref, branch, etag, signal),
       store: {
         load: (): Snapshot | null => readSnapshot(this.context.workspaceState.get(snapKey)),
