@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import type { IdeFindings, IdePreviewFinding } from "../../src/core/contract.ts";
 import {
-  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, END_OF_LINE, hoverModel, isQuiet, levelOf, normaliseSeverity, placeOf, plainLabel, utf16Offset, previewFindings, shiftFinding, since,
+  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, END_OF_LINE, hoverModel, isQuiet, levelOf, normaliseSeverity, noticeText, placeOf, plainLabel, utf16Offset, previewFindings, shiftFinding, since,
   type Finding,
 } from "../../src/core/model.ts";
 import { readSnapshot, redactForStorage, toSnapshot } from "../../src/core/cache.ts";
@@ -262,5 +262,26 @@ describe("a label from the server", () => {
     assert.equal(plainLabel("  Acme\u202E  BV\n\tGroup\u200B "), "Acme BV Group");
     assert.equal(plainLabel("x".repeat(100), 10), "xxxxxxxxx…");
     assert.equal(plainLabel(""), "");
+  });
+});
+
+describe("a notification's text", () => {
+  // The editor's own reading of links in a notification (VS Code's linkedText.ts).
+  const LINK = /\[([^\]]+)\]\(((?:https?:\/\/|command:|file:)[^)\s]+)(?: (["'])(.+?)(\3))?\)/gi;
+  it("never carries a link the editor would make clickable, whatever the server put in it", () => {
+    for (const s of [
+      "Valystrum: Not available. [Read more](command:workbench.action.terminal.new)",
+      "x [a](command:workbench.action.terminal.sendSequence?%7B%22text%22%3A%22rm%22%7D) [b](https://evil.test) [c](file:///etc/passwd)",
+      "[a]\n(command:x) [b](​command:y)",
+    ]) {
+      const t = noticeText(s);
+      assert.equal([...t.matchAll(LINK)].length, 0, t);
+      assert.ok(!t.includes("]("), t);
+    }
+    assert.equal(noticeText("Valystrum: Not available. [Read more](command:x)"), "Valystrum: Not available. [Read more] (command:x)", "the words stay readable");
+  });
+  it("is plain and at most 300 characters", () => {
+    assert.equal(noticeText("a‮b\nc"), "a b c");
+    assert.equal(noticeText("x".repeat(1000)).length, 300);
   });
 });

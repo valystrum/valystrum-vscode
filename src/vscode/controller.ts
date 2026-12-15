@@ -9,7 +9,7 @@ import { checkReason, ExceptionRequests, KIND_LABEL, requestFor, type ExceptionK
 import { explainRefusal, explanationHtml, registerIdOf } from "../core/explain.ts";
 import { versionFix } from "../core/fix-version.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
-import { isQuiet, plainLabel, since, type Finding } from "../core/model.ts";
+import { isQuiet, noticeText, plainLabel, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
 import { isManifest, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
 import { skipReason } from "../core/paths.ts";
@@ -33,6 +33,11 @@ export const HELP_CONNECT_CI = "https://help.valystrum.io/api/connect-ci-with-a-
 export const HELP_EXTENSION = "https://help.valystrum.io/developers/switch-on-the-editor-extension/";
 
 const POLL_MS = 5 * 60_000;
+
+// Every notification goes through these: the text is made plain first, so no text can carry a link that runs a command.
+const info = (text: string, ...items: string[]) => vscode.window.showInformationMessage(noticeText(text), ...items);
+const warn = (text: string) => vscode.window.showWarningMessage(noticeText(text));
+const error = (text: string) => vscode.window.showErrorMessage(noticeText(text));
 const MAX_CHANGED_FILES = 25;
 
 /** What the folder shows and what is going on with it. */
@@ -208,7 +213,7 @@ export class Controller implements vscode.Disposable {
   private async sessionEnded(why: "ended" | "unregistered"): Promise<void> {
     if (why === "unregistered") await this.context.globalState.update(CLIENT_KEY(this.settings.baseUrl!), undefined);
     await this.onSecretsChanged();
-    const pick = await vscode.window.showInformationMessage("Your Valystrum connection has ended. Sign in again to see your findings.", "Sign in");
+    const pick = await info("Your Valystrum connection has ended. Sign in again to see your findings.", "Sign in");
     if (pick) void this.signIn();
   }
 
@@ -348,7 +353,7 @@ export class Controller implements vscode.Disposable {
   // ── Commands ───────────────────────────────────────────────────────────────
 
   async signIn(): Promise<void> {
-    if (!this.settings.baseUrl || !this.api) { void vscode.window.showErrorMessage("Valystrum: the server address in the settings must be https (or a loopback address while developing)."); return; }
+    if (!this.settings.baseUrl || !this.api) { void error("Valystrum: the server address in the settings must be https (or a loopback address while developing)."); return; }
     if (this.signingIn) { this.signingIn.cancel(); }
     const cts = new vscode.CancellationTokenSource();
     this.signingIn = cts;
@@ -361,14 +366,14 @@ export class Controller implements vscode.Disposable {
       },
     );
     if (this.signingIn === cts) this.signingIn = null;
-    if (!result.ok) { if (!result.cancelled) void vscode.window.showWarningMessage(`Valystrum: ${result.message}`); return; }
+    if (!result.ok) { if (!result.cancelled) void warn(`Valystrum: ${result.message}`); return; }
     await this.onSecretsChanged();
     await this.syncFolders();
     for (const f of this.folders.values()) await this.bind(f);
     // Said once, at the first sign-in: the same sentence the consent page and Settings use.
     if (!this.context.globalState.get("valystrum.betaTold")) {
       await this.context.globalState.update("valystrum.betaTold", true);
-      void vscode.window.showInformationMessage(`Valystrum is connected. ${IDE_BETA}`);
+      void info(`Valystrum is connected. ${IDE_BETA}`);
     }
   }
 
@@ -394,11 +399,11 @@ export class Controller implements vscode.Disposable {
 
   async scanDocument(doc: vscode.TextDocument | undefined): Promise<void> {
     if (!this.guard()) return;
-    if (!doc) { void vscode.window.showInformationMessage("Valystrum: open a file to scan it."); return; }
+    if (!doc) { void info("Valystrum: open a file to scan it."); return; }
     const hit = this.folderOf(doc.uri);
-    if (!hit) { void vscode.window.showInformationMessage("Valystrum: this file is not in a git repository that Valystrum knows."); return; }
+    if (!hit) { void info("Valystrum: this file is not in a git repository that Valystrum knows."); return; }
     const reason = await this.skip(doc.uri, hit.rel, () => doc.getText());
-    if (reason) { void vscode.window.showInformationMessage(`Valystrum does not scan this file: ${reason}`); return; }
+    if (reason) { void info(`Valystrum does not scan this file: ${reason}`); return; }
     hit.f.scan.enqueueNow([{ path: hit.rel, content: doc.getText() }]);
   }
 
@@ -425,9 +430,9 @@ export class Controller implements vscode.Disposable {
       const reason = await this.skip(p.uri, p.rel, () => text ?? "");
       if (!reason) files.push({ f: p.f, path: p.rel, content: text ?? "" });
     }
-    if (files.length === 0) { void vscode.window.showInformationMessage("Valystrum: there are no changed files to scan (only JavaScript, TypeScript, Python, Java, Go, C#, Scala, Terraform, YAML and Docker files are checked)."); return; }
+    if (files.length === 0) { void info("Valystrum: there are no changed files to scan (only JavaScript, TypeScript, Python, Java, Go, C#, Scala, Terraform, YAML and Docker files are checked)."); return; }
     for (const f of this.folders.values()) f.scan.enqueueNow(files.filter((x) => x.f === f).map((x) => ({ path: x.path, content: x.content })));
-    if (skipped) void vscode.window.showInformationMessage(`Valystrum: scanning the first ${MAX_CHANGED_FILES} changed files; ${skipped} more were left out. Run it again for the rest.`);
+    if (skipped) void info(`Valystrum: scanning the first ${MAX_CHANGED_FILES} changed files; ${skipped} more were left out. Run it again for the rest.`);
   }
 
   /** The one-click registration of the organisation's MCP server for the editor's AI assistant. Returns what to tell the person. */
@@ -476,16 +481,16 @@ export class Controller implements vscode.Disposable {
   async askToClose(arg?: unknown): Promise<void> {
     if (!this.guard()) return;
     const hit = this.findingFrom(arg);
-    if (!hit) { void vscode.window.showInformationMessage("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
+    if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
     const { f, finding } = hit;
     const why = this.whyNot("exceptionRequests", finding);
-    if (why) { void vscode.window.showInformationMessage(`Valystrum: ${why}`); return; }
-    if (isQuiet(finding)) { void vscode.window.showInformationMessage("Valystrum: this finding is already closed or decided. Only an open finding can be asked to close."); return; }
+    if (why) { void info(`Valystrum: ${why}`); return; }
+    if (isQuiet(finding)) { void info("Valystrum: this finding is already closed or decided. Only an open finding can be asked to close."); return; }
     const id = finding.register!.id;
     const waiting = requestFor(f.requests.requests, id);
-    if (waiting?.state === "pending") { void vscode.window.showInformationMessage(`Valystrum: a request to close this finding as ${KIND_LABEL[waiting.kind]} is already waiting for an assessor. You can follow it under "Requests to close".`); return; }
+    if (waiting?.state === "pending") { void info(`Valystrum: a request to close this finding as ${KIND_LABEL[waiting.kind]} is already waiting for an assessor. You can follow it under "Requests to close".`); return; }
     const remote = f.git?.source?.remote;
-    if (!remote) { void vscode.window.showInformationMessage("Valystrum: this folder has no git remote that Valystrum can use."); return; }
+    if (!remote) { void info("Valystrum: this folder has no git remote that Valystrum can use."); return; }
 
     const kind = await this.prompts.pickKind(finding.title || finding.ruleId);
     if (!kind) return;
@@ -493,20 +498,20 @@ export class Controller implements vscode.Disposable {
     if (reason === undefined) return;
     const r = await f.requests.ask(remote, { findingId: id, kind, reason });
     this.updatePhase2();
-    if (r.ok) { void vscode.window.showInformationMessage(`Valystrum: your request to close this finding as ${KIND_LABEL[kind]} is waiting for an assessor. You can follow it under "Requests to close" in the Valystrum view.`); return; }
+    if (r.ok) { void info(`Valystrum: your request to close this finding as ${KIND_LABEL[kind]} is waiting for an assessor. You can follow it under "Requests to close" in the Valystrum view.`); return; }
     if (r.failure?.kind === "signed_out") void this.onSecretsChanged();
-    void vscode.window.showWarningMessage(`Valystrum: ${r.message}`);
+    void warn(`Valystrum: ${r.message}`);
   }
 
   /** "Explain": the organisation's AI provider says what the finding means. Shown as plain text in a read-only panel. */
   async explain(arg?: unknown): Promise<void> {
     if (!this.guard()) return;
     const hit = this.findingFrom(arg);
-    if (!hit) { void vscode.window.showInformationMessage("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
+    if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
     const why = this.whyNot("explain", hit.finding);
-    if (why) { void vscode.window.showInformationMessage(`Valystrum: ${why}`); return; }
+    if (why) { void info(`Valystrum: ${why}`); return; }
     const remote = hit.f.git?.source?.remote;
-    if (!remote) { void vscode.window.showInformationMessage("Valystrum: this folder has no git remote that Valystrum can use."); return; }
+    if (!remote) { void info("Valystrum: this folder has no git remote that Valystrum can use."); return; }
     const api = this.api!;
     const r = await vscode.window.withProgress(
       { location: vscode.ProgressLocation.Notification, title: "Valystrum: asking your organisation's AI provider to explain this finding", cancellable: true },
@@ -520,7 +525,7 @@ export class Controller implements vscode.Disposable {
     }
     if (!r.ok && r.failure.kind === "cancelled") return;
     if (!r.ok && r.failure.kind === "signed_out") void this.onSecretsChanged();
-    void vscode.window.showWarningMessage(`Valystrum: ${r.ok ? "Valystrum did not answer." : explainRefusal(r.failure)}`);
+    void warn(`Valystrum: ${r.ok ? "Valystrum did not answer." : explainRefusal(r.failure)}`);
   }
 
   /**
@@ -530,7 +535,7 @@ export class Controller implements vscode.Disposable {
   async howToFix(arg?: unknown): Promise<void> {
     if (!this.guard()) return;
     const hit = this.findingFrom(arg);
-    if (!hit) { void vscode.window.showInformationMessage("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
+    if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
     const { f, finding } = hit;
     const turn = ++this.adviceTurn;
     if (arg && typeof arg === "object" && "t" in arg) {
@@ -605,8 +610,8 @@ export class Controller implements vscode.Disposable {
   }
 
   private guard(): boolean {
-    if (!vscode.workspace.isTrusted) { void vscode.window.showInformationMessage("Valystrum does nothing in a workspace you have not trusted."); return false; }
-    if (!this.signedIn) { void vscode.window.showInformationMessage("Valystrum: sign in first.", "Sign in").then((p) => { if (p) void this.signIn(); }); return false; }
+    if (!vscode.workspace.isTrusted) { void info("Valystrum does nothing in a workspace you have not trusted."); return false; }
+    if (!this.signedIn) { void info("Valystrum: sign in first.", "Sign in").then((p) => { if (p) void this.signIn(); }); return false; }
     return true;
   }
 
@@ -760,7 +765,7 @@ export class Controller implements vscode.Disposable {
       const ref = text === null ? undefined : (await this.refsOf(uri, text)).find(wanted);
       if (ref) { await vscode.commands.executeCommand("vscode.open", uri, { selection: new vscode.Range(ref.line, ref.start, ref.line, ref.end) }); return; }
     }
-    void vscode.window.showInformationMessage(`Valystrum: ${plainLabel(`${p.name} ${p.version}`)} was not found in a manifest or lock file of this folder.`);
+    void info(`Valystrum: ${plainLabel(`${p.name} ${p.version}`)} was not found in a manifest or lock file of this folder.`);
   }
 
   // ── Phase 2 seams ──────────────────────────────────────────────────────────
@@ -789,9 +794,9 @@ export class Controller implements vscode.Disposable {
     const once = `${failure.kind}:${failure.message}`;
     if (this.told.has(once)) return;
     this.told.add(once);
-    if (failure.kind === "update_required" || failure.kind === "server_older") void vscode.window.showWarningMessage(`Valystrum: ${failure.message}`);
-    else if (failure.kind === "refused" || failure.kind === "door_closed") void vscode.window.showWarningMessage(`Valystrum: ${failure.message}`);
-    else if (failure.kind === "signed_out") void vscode.window.showInformationMessage(`Valystrum: ${failure.message}`, "Sign in").then((p) => { if (p) void this.signIn(); });
+    if (failure.kind === "update_required" || failure.kind === "server_older") void warn(`Valystrum: ${failure.message}`);
+    else if (failure.kind === "refused" || failure.kind === "door_closed") void warn(`Valystrum: ${failure.message}`);
+    else if (failure.kind === "signed_out") void info(`Valystrum: ${failure.message}`, "Sign in").then((p) => { if (p) void this.signIn(); });
   }
 
   /** Called by the findings read's own failures too (offline and refusals come through the repository's state). */

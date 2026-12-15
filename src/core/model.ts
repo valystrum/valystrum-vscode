@@ -125,6 +125,13 @@ export function plainLabel(s: string, max = 60): string {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t;
 }
 
+/**
+ * The text of a notification. The editor turns `[label](command:...)` in one into a link that runs the command, and part
+ * of a sentence can come from the server or a third party behind it, so every notification is plain words: a label, at
+ * most 300 characters, with every `](` broken up.
+ */
+export const noticeText = (s: string): string => plainLabel(s, 300).replace(/\]\(/g, "] (");
+
 // ── Where a finding sits in the editor ───────────────────────────────────────
 
 /** A column past any real line: the editor clamps it to the end of the line. */
