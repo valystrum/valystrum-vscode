@@ -81,9 +81,11 @@ The `/api/ide` and OAuth requests are unchanged, so the pinned contract is not t
 - Another installed extension can run the sign-in part's commands: start a sign-in to the address in the settings (the
   browser asks the person to approve it), sign the person out, or ask for a renewal, which happens only for the token
   the sign-in part holds now. It cannot get a token from them.
-- Two windows that find the lock stale at the same moment can both take it over; the platform then sees a refresh token
-  used twice and ends the sign-in. It needs a window that died while renewing and two others renewing in the same
-  instant.
+- The lock file holds the id of the run that made it, and is deleted only by moving it aside and looking at it: a
+  holder deletes only its own lock, and a stale lock is taken over by one window at a time and only while it is still
+  the stale lock that window looked at. Two windows can still both hold the lock when a holder that stalled past the
+  stale age (30 seconds without a heartbeat) wakes and releases in the instant a waiter moves its lock aside; the
+  platform then sees a refresh token used twice and ends the sign-in.
 - The editor's consent dialog cannot be passed in an automated test (a test run refuses every dialog and keeps the
   editor's storage in memory); the host tests check that the editor refuses the session before consent, and the dialog
   itself is on the manual checklist.
@@ -92,8 +94,9 @@ The `/api/ide` and OAuth requests are unchanged, so the pinned contract is not t
 
 - Unit tests (node --test): `test/unit/hand-out.test.ts` (the hand-out answers only for the configured address, never
   carries a refresh token, renews after a refusal of the token it holds and answers no token, ends the old session) and
-  `test/unit/lock.test.ts` (one renewal at a time, a stale lock taken over, a live holder kept, two session managers over
-  one store and one lock send one renewal).
+  `test/unit/lock.test.ts` (one renewal at a time, a stale lock taken over, a live holder kept, a stalled holder leaves
+  the lock of the window that took over, windows that find one stale lock at once go in one at a time, two session
+  managers over one store and one lock send one renewal).
 - Host tests (`@vscode/test-electron`): both parts load in one local window. They cover the wiring, that only the
   sign-in part keeps the session, that the main extension's own secret storage stays empty, that the editor refuses the
   session to an extension not yet allowed, and sign-in and sign-out through the sign-in part. They **cannot** cover a

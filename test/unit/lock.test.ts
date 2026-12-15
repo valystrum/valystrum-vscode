@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { mkdtempSync, writeFileSync, utimesSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -35,6 +35,35 @@ describe("the renewal lock", () => {
     const work = async () => { inside++; most = Math.max(most, inside); await sleep(600); inside--; };
     await Promise.all([new FileRefreshLock(d, timing).run(work), sleep(20).then(() => new FileRefreshLock(d, timing).run(work))]);
     assert.equal(most, 1, "the holder outlived the stale age but kept its lock alive");
+  });
+  it("a holder that stalled past the stale age leaves the lock of the window that took over", async () => {
+    const d = dir();
+    const file = join(d, "refresh.lock");
+    let bIn = false, overlap = false;
+    // The first window never touches its lock, as one that stalled (a suspended process) would not.
+    const a = new FileRefreshLock(d, { staleMs: 150, beatMs: 60_000 }).run(() => sleep(500));
+    await sleep(20);
+    const b = new FileRefreshLock(d, { staleMs: 150, beatMs: 30 }).run(async () => { bIn = true; await sleep(700); bIn = false; });
+    await a;
+    assert.ok(bIn, "the second window took over while the first one stalled");
+    assert.ok(existsSync(file), "the stalled window deleted the lock of the window that took over");
+    const c = new FileRefreshLock(d, { staleMs: 150, beatMs: 30 }).run(async () => { overlap = bIn; });
+    await Promise.all([b, c]);
+    assert.equal(overlap, false, "a third window went in while the second one held the lock");
+    assert.deepEqual(readdirSync(d), [], "nothing is left behind");
+  });
+  it("windows that find one stale lock at the same moment go in one at a time, and none deletes another's fresh lock", async () => {
+    for (let round = 0; round < 5; round++) {
+      const d = dir();
+      writeFileSync(join(d, "refresh.lock"), "a window that died");
+      const old = new Date(Date.now() - 60_000);
+      utimesSync(join(d, "refresh.lock"), old, old);
+      let inside = 0, most = 0;
+      const work = async () => { inside++; most = Math.max(most, inside); await sleep(40); inside--; };
+      await Promise.all(Array.from({ length: 8 }, () => new FileRefreshLock(d, { staleMs: 1_000, beatMs: 20 }).run(work)));
+      assert.equal(most, 1, `round ${round}: two windows held the lock at once`);
+      assert.deepEqual(readdirSync(d), [], `round ${round}: nothing is left behind`);
+    }
   });
   it("two windows (a local one and a remote one) renewing at once send one refresh between them", async () => {
     const d = dir();
