@@ -18,7 +18,7 @@ import { credentialsSentence } from "../core/repo.ts";
 import { RepoController } from "../core/repo-controller.ts";
 import { ScanController, type ScanState } from "../core/scan.ts";
 import { SessionManager } from "../core/session.ts";
-import { CLIENT_KEY, signIn, signOut } from "./auth.ts";
+import { CLIENT_KEY, signIn } from "./auth.ts";
 import { changedFiles, discoverGit, fromRelative, isIgnored, relativeTo, type GitInfo } from "./git.ts";
 import { registerMcp, type McpRegistration } from "./mcp.ts";
 import { BomTree } from "./bom-tree.ts";
@@ -174,7 +174,7 @@ export class Controller implements vscode.Disposable {
     this.packages = null;
     this.adviceBook = null;
     this.organisation = null;
-    if (!base) return;
+    // Made before the check of the address: sign-out works without a usable one.
     this.store = new SecretSessionStore(this.context.secrets, () => this.settings.baseUrl);
     this.session = new SessionManager({
       http: this.http,
@@ -182,6 +182,7 @@ export class Controller implements vscode.Disposable {
       lock: new FileRefreshLock(this.context.globalStorageUri.fsPath),
       onSignedOut: (why) => void this.sessionEnded(why),
     });
+    if (!base) return;
     this.api = new IdeApi({ baseUrl: base, http: this.http, session: this.session, clientVersion: String(this.context.extension.packageJSON.version ?? "0.0.0") });
     this.packages = new PackageChecker(this.api);
     const api = this.api;
@@ -381,7 +382,7 @@ export class Controller implements vscode.Disposable {
 
   async signOut(): Promise<void> {
     this.signingIn?.cancel();
-    await signOut({ http: this.http, store: this.store });
+    await this.session.signOut();
     await this.onSecretsChanged();
   }
 

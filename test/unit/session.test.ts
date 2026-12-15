@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import { SessionManager, type StoredSession } from "../../src/core/session.ts";
-import { mockHttp, reply } from "./helpers.ts";
+import { mockHttp, reply, until } from "./helpers.ts";
 
 const BASE = "https://app.example.test";
 const session = (over: Partial<StoredSession["tokens"]> = {}): StoredSession => ({ baseUrl: BASE, clientId: "c", signedInAt: 0, tokens: { accessToken: "vsi_1", refreshToken: "vsir_1", accessExpiresAt: 1_000_000, ...over } });
@@ -94,6 +94,27 @@ describe("the session", () => {
     const busy = make(session({ accessExpiresAt: 0 }), () => reply(429, {}, { "retry-after": "12" }));
     assert.deepEqual(await busy.sm.token(), { ok: false, reason: "rate_limited", retryAfterSec: 12 });
     assert.ok(busy.stored);
+  });
+
+  it("signing out while a renewal waits for its answer leaves nothing stored, and ends the live token", async () => {
+    let answer!: () => void;
+    const t = make(session({ accessExpiresAt: 0 }), (req) => (req.url.endsWith("/token") ? new Promise((r) => { answer = () => r(rotated(2)); }) : reply(200, "")));
+    const renewing = t.sm.token();
+    await until(() => answer !== undefined);
+    const out = t.sm.signOut();
+    answer();
+    await Promise.all([renewing, out]);
+    assert.equal(t.stored, null, "the renewal's answer did not bring the session back");
+    const revoked = t.http.calls.filter((c) => c.url.endsWith("/revoke")).map((c) => new URLSearchParams(c.body!).get("token"));
+    assert.deepEqual(revoked, ["vsir_2"], "the token the server holds now is the one ended");
+  });
+
+  it("a renewal that answers after the session was cleared stores nothing and ends the grant it was given", async () => {
+    const t = make(session({ accessExpiresAt: 0 }), (req) => { if (req.url.endsWith("/token")) { t.stored = null; return rotated(2); } return reply(200, ""); });
+    assert.deepEqual(await t.sm.token(), { ok: false, reason: "signed_out" });
+    assert.equal(t.stored, null);
+    assert.deepEqual(t.http.calls.filter((c) => c.url.endsWith("/revoke")).map((c) => new URLSearchParams(c.body!).get("token")), ["vsir_2"]);
+    assert.deepEqual(t.events, [], "the person signed out: no 'connection ended' notice");
   });
 
   it("is signed out when nothing is stored", async () => {

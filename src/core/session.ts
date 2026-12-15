@@ -8,7 +8,7 @@
  * stored session is read again: if another window has already renewed it, that session is used and nothing is sent.
  */
 import type { Http } from "./http.ts";
-import { refreshTokens, type OAuthFailure, type Tokens } from "./oauth.ts";
+import { refreshTokens, revokeToken, type OAuthFailure, type Tokens } from "./oauth.ts";
 
 export interface StoredSession {
   baseUrl: string;
@@ -60,11 +60,34 @@ export class SessionManager {
 
       const r = await refreshTokens(this.deps.http, { baseUrl: s.baseUrl, clientId: s.clientId, refreshToken: s.tokens.refreshToken }, this.now());
       if (r.ok) {
+        // Read again: a sign-out (or another sign-in) while the server answered must not be undone by this write. The
+        // new grant is then ended, since the person ended the one it came from.
+        const now = await this.deps.store.read();
+        if (now?.tokens.refreshToken !== s.tokens.refreshToken) {
+          await this.revoke(s, r.value.refreshToken);
+          return now ? { ok: true, token: now.tokens.accessToken } as const : { ok: false, reason: "signed_out" } as const;
+        }
         await this.deps.store.write({ ...s, tokens: r.value });
         return { ok: true, token: r.value.accessToken } as const;
       }
       return this.failed(r.failure, s);
     });
+  }
+
+  /**
+   * Ends the grant on the server (best effort) and forgets the tokens. It runs under the renewal lock, so a renewal under
+   * way finishes first and the token that is ended is the live one, not one the renewal has just replaced.
+   */
+  async signOut(): Promise<void> {
+    await this.deps.lock.run(async () => {
+      const s = await this.deps.store.read();
+      if (s) await this.revoke(s, s.tokens.refreshToken);
+      await this.deps.store.clear();
+    });
+  }
+
+  private revoke(s: StoredSession, token: string): Promise<boolean> {
+    return revokeToken(this.deps.http, { baseUrl: s.baseUrl, clientId: s.clientId, token }).catch(() => false);
   }
 
   private async failed(f: OAuthFailure, used: StoredSession): Promise<TokenAnswer> {

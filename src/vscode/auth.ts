@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import type { Http } from "../core/http.ts";
 import { startLoopback } from "../core/loopback.ts";
-import { authorizeUrl, clientNameFor, exchangeCode, makePkce, makeState, registerClient, revokeToken, type OAuthFailure } from "../core/oauth.ts";
+import { authorizeUrl, clientNameFor, exchangeCode, makePkce, makeState, registerClient, type OAuthFailure } from "../core/oauth.ts";
 import type { SessionStore } from "../core/session.ts";
 
 /** The registration is kept per server. The key changed with the name (v0.56.0): a registration made under the old branded name is never reused. */
@@ -82,11 +82,4 @@ export async function signIn(p: {
   }
   await p.store.write({ baseUrl, clientId, tokens: tokens.value, signedInAt: Date.now() });
   return { ok: true };
-}
-
-/** Ends the grant on the server (best effort) and forgets the tokens. */
-export async function signOut(p: { http: Http; store: SessionStore }): Promise<void> {
-  const s = await p.store.read();
-  if (s) await revokeToken(p.http, { baseUrl: s.baseUrl, clientId: s.clientId, token: s.tokens.refreshToken }).catch(() => false);
-  await p.store.clear();
 }
