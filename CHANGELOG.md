@@ -21,6 +21,7 @@ pre-release, one with an even minor number as a release.
 - Scan changed files sends each file as it is saved on disk, never text that was typed and not saved; only Scan this file sends the editor's unsaved text. A file saved while you keep typing is sent as it was saved.
 - A file waiting to be sent (in the pause after a save, or after a busy or unreachable Valystrum) is no longer sent once you switch checking on save off or exclude its folder: switching off empties the queue, and each file is checked again in the moment before it is sent.
 - A file of another git repository inside the open one (a clone or a submodule in a subfolder) is not sent: it would have been checked under the outer repository's name.
+- A finding, secret or scan result whose path from the server is not inside the repository (`..`, an absolute path) is left out: it is not shown, opened or kept in the offline copy, and the side panel says how many were left out. Before, a click could open a file of another project, and opening a manifest there sent its packages.
 - A repository's own settings can no longer send more than you allow: checking on save and package checks are on only when your settings and the workspace's both say so, excluded folders are added together, and the lower minimum severity wins.
 
 ## 0.1.1 (2026-12-15)

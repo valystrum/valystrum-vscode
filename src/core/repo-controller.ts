@@ -8,6 +8,7 @@ import type { ApiResult, Failure } from "./api.ts";
 import { backoffDelay } from "./backoff.ts";
 import type { IdeFindings, IdeScan, RepoRef } from "./contract.ts";
 import { toSnapshot, type Snapshot } from "./cache.ts";
+import { isRepositoryPath } from "./paths.ts";
 import {
   atLeast, ciFindings, previewFindings, shiftFinding, isQuiet, compareSeverity, type Context, type Edit, type Finding, type Severity,
 } from "./model.ts";
@@ -62,6 +63,9 @@ export class RepoController {
   private ci: Finding[] = [];
   private readonly previews = new Map<string, { at: number; findings: Finding[] }>();
   private readonly unreadFiles = new Set<string>();
+  /** Findings the server gave a path that is not inside the repository: never shown or opened, only counted. */
+  private leftOutCi = 0;
+  private readonly leftOutPreviews = new Map<string, number>();
   private inflight: AbortController | null = null;
   private timer: NodeJS.Timeout | undefined;
   private attempt = 0;
@@ -71,6 +75,9 @@ export class RepoController {
   constructor(d: RepoControllerDeps) { this.d = d; }
 
   private now() { return (this.d.now ?? Date.now)(); }
+
+  /** How many findings were left out because their path is not inside the repository. */
+  get leftOut(): number { return (this.data ? this.leftOutCi : 0) + [...this.leftOutPreviews.values()].reduce((a, b) => a + b, 0); }
 
   get context(): Context | null { return this.data ? { asset: this.data.asset, controls: this.data.controls } : null; }
 
@@ -84,7 +91,7 @@ export class RepoController {
     const same = this.source && src && this.source.branch === src.branch && this.source.remote === src.remote;
     this.source = src;
     if (same) return;
-    this.name = null; this.etag = undefined; this.previews.clear(); this.unreadFiles.clear();
+    this.name = null; this.etag = undefined; this.previews.clear(); this.leftOutPreviews.clear(); this.unreadFiles.clear();
     if (!src) { this.state = problem === "credentials" ? { kind: "remote_credentials" } : { kind: "no_remote" }; this.data = null; this.ci = []; this.d.onChange(); return; }
     const snap = this.d.store.load();
     const session = this.d.session();
@@ -114,7 +121,7 @@ export class RepoController {
       this.etag = r.etag;
       this.useData(r.data, this.now());
       const session = this.d.session();
-      if (session) this.d.store.save(toSnapshot({ baseUrl: this.d.baseUrl, session, remote: this.source.remote, repo: this.name, branch: this.source.branch, data: r.data, now: this.now() }));
+      if (session) this.d.store.save(toSnapshot({ baseUrl: this.d.baseUrl, session, remote: this.source.remote, repo: this.name, branch: this.source.branch, data: this.data!, now: this.now() }));
       this.state = { kind: "ready" };
       this.d.onChange();
       return;
@@ -125,7 +132,7 @@ export class RepoController {
   private failed(f: Failure): void {
     if (f.kind === "cancelled") return;
     if (f.kind === "unknown_repository") {
-      this.state = { kind: "unknown_repository" }; this.data = null; this.ci = []; this.name = null; this.previews.clear(); this.unreadFiles.clear(); this.d.onChange(); return;
+      this.state = { kind: "unknown_repository" }; this.data = null; this.ci = []; this.name = null; this.previews.clear(); this.leftOutPreviews.clear(); this.unreadFiles.clear(); this.d.onChange(); return;
     }
     if (f.kind === "offline" || f.kind === "timeout" || f.kind === "unavailable" || f.kind === "rate_limited") {
       this.state = { kind: "offline", since: this.readAt, message: f.message };
@@ -143,8 +150,11 @@ export class RepoController {
   }
 
   private useData(data: IdeFindings, at: number) {
-    this.data = data; this.readAt = at;
-    this.ci = ciFindings(data);
+    const findings = data.findings.filter((s) => isRepositoryPath(s.file));
+    const secrets = data.secrets.filter((s) => isRepositoryPath(s.file));
+    this.leftOutCi = data.findings.length - findings.length + data.secrets.length - secrets.length;
+    this.data = this.leftOutCi ? { ...data, findings, secrets } : data; this.readAt = at;
+    this.ci = ciFindings(this.data);
   }
 
   // ── What the editor shows ──────────────────────────────────────────────────
@@ -177,6 +187,7 @@ export class RepoController {
     const at = this.now();
     const ciCommit = this.data?.scan?.commitSha ?? null;
     for (const f of files) {
+      if (!isRepositoryPath(f.path)) { this.leftOutPreviews.set(f.path, f.findings.length); continue; }
       this.unreadFiles.delete(f.path);
       this.previews.set(f.path, { at, findings: previewFindings({ path: f.path, findings: f.findings }, at, f.cached, this.ci, ciCommit) });
     }
@@ -197,7 +208,7 @@ export class RepoController {
   /** Forget everything (signed out). The stored snapshot is the caller's to delete. */
   reset(): void {
     this.inflight?.abort(); clearTimeout(this.timer);
-    this.data = null; this.ci = []; this.name = null; this.etag = undefined; this.readAt = null; this.previews.clear(); this.unreadFiles.clear(); this.source = null; this.attempt = 0;
+    this.data = null; this.ci = []; this.name = null; this.etag = undefined; this.readAt = null; this.previews.clear(); this.leftOutPreviews.clear(); this.unreadFiles.clear(); this.source = null; this.attempt = 0;
     this.state = { kind: "loading" };
     this.d.onChange();
   }

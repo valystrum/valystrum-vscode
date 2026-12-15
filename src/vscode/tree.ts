@@ -131,6 +131,10 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
     if (d?.scan) {
       out.push({ t: "info", label: d.otherBranch ? `Default branch ${d.scan.branch}, commit ${d.scan.commitSha.slice(0, 7)}` : `${d.scan.branch}, commit ${d.scan.commitSha.slice(0, 7)}`, description: d.otherBranch ? "this branch has no CI scan yet" : "last CI scan", icon: "git-commit" });
     }
+    if (f.repo.leftOut) {
+      const n = f.repo.leftOut;
+      out.push({ t: "info", label: `${n} ${n === 1 ? "finding" : "findings"} left out`, description: "their path is not inside the repository", icon: "warning", tooltip: "Valystrum named a file outside this repository. Such a finding is not shown or opened." });
+    }
     if (f.scanState.kind === "delayed") out.push({ t: "info", label: "Scan delayed", description: "Valystrum is busy; the editor will try again", icon: "watch" });
     const all = f.repo.all(c.settings.minimumSeverity, true);
     const loud = all.filter((x) => !(x.suppressed || (x.register && ["false_positive", "accepted_risk", "resolved"].includes(x.register.status))));
@@ -139,7 +143,7 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
       const items = loud.filter((x) => x.severity === s);
       if (items.length) out.push({ t: "group", f, severity: s, items });
     }
-    if (loud.length === 0 && st.kind === "ready") out.push({ t: "info", label: "No open findings", description: "in the last CI scan", icon: "pass" });
+    if (loud.length === 0 && st.kind === "ready" && !f.repo.leftOut) out.push({ t: "info", label: "No open findings", description: "in the last CI scan", icon: "pass" });
     if (quiet.length) out.push({ t: "quiet", f, items: quiet });
     if (f.requests.requests.length) out.push({ t: "requests", f, items: f.requests.requests });
     else if (f.requests.problem && st.kind === "ready") out.push({ t: "info", label: "Requests to close: not read", description: f.requests.problem, icon: "warning", tooltip: f.requests.problem });

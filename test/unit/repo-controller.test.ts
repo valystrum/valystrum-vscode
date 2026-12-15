@@ -210,3 +210,34 @@ describe("offline, refused, delayed", () => {
     assert.equal(r.c.name, null);
   });
 });
+
+describe("a path from the server that is not inside the repository", () => {
+  const bad = ["../other/package.json", "/etc/passwd", "C:/Users/x/a.ts", "a/../../b.ts", "~/.npmrc", "a\\..\\b.ts"];
+  const secret = (file: string) => ({ type: "aws", severity: "critical", file, line: 1, fixture: false, finding: null });
+  it("leaves the finding or secret out, counts it, and keeps it out of the offline copy", async () => {
+    const r = rig(() => okR({ ...data([site("a.ts", 3), ...bad.map((b) => site(b, 1))]), secrets: [secret("s.ts"), secret("../x/.env")] }));
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    assert.deepEqual(r.c.all("low", true).map((f) => f.file).sort(), ["a.ts", "s.ts"]);
+    assert.deepEqual(r.c.files(), ["a.ts", "s.ts"]);
+    assert.equal(r.c.leftOut, bad.length + 1);
+    const kept = r.saved.at(-1)!.data;
+    assert.deepEqual([...kept.findings.map((f) => f.file), ...kept.secrets.map((s) => s.file)], ["a.ts", "s.ts"]);
+  });
+  it("leaves out a scan result for such a path, without a preview or a mark, and counts its findings", async () => {
+    const r = rig(() => okR(data([])));
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    const p = { kind: "sast" as const, ruleId: "r1", title: "T", message: "", severity: "high", line: 2, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null };
+    r.c.applyPreview([{ path: "../other/a.ts", cached: false, findings: [p, p] }, { path: "a.ts", cached: false, findings: [p] }]);
+    r.c.applyPreview([{ path: "../other/a.ts", cached: false, findings: [p, p] }]);
+    assert.deepEqual(r.c.files(), ["a.ts"]);
+    assert.equal(r.c.leftOut, 2, "the same file answered twice is counted once");
+  });
+  it("counts nothing once another repository is open", async () => {
+    let n = 0;
+    const r = rig(() => okR(n++ === 0 ? data([site("../x.ts", 1)]) : data()));
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    assert.equal(r.c.leftOut, 1);
+    await r.c.setSource({ remote: "https://git.test/a/c", branch: "main" });
+    assert.equal(r.c.leftOut, 0);
+  });
+});
