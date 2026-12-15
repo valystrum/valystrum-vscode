@@ -11,17 +11,17 @@ import { explainRefusal, explanationHtml, registerIdOf } from "../core/explain.t
 import { versionFix } from "../core/fix-version.ts";
 import { gateVerdict, textHash, type FileCheck, type IdeGate, type Verdict } from "../core/gate.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
-import { isQuiet, noticeText, plainLabel, since, type Finding } from "../core/model.ts";
+import { isQuiet, noticeText, plainLabel, resolveFinding, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
 import { isManifest, linesNotRead, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
 import { inExcludedFolder, inNestedRepository, packagesMayGo, savedText, skipReason, type Skip } from "../core/paths.ts";
 import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
-import { credentialsSentence } from "../core/repo.ts";
+import { credentialsSentence, isCommitId } from "../core/repo.ts";
 import { RepoController } from "../core/repo-controller.ts";
 import { ScanController, type ScanState } from "../core/scan.ts";
 import { PROVIDER_ID, readSignInAnswer, SIGN_IN_COMMANDS, tokenSource, type SignInPart } from "../core/hand-out.ts";
 import { endLegacySession } from "../core/session.ts";
-import { checkSuppressionReason, commentStyleOf, hasMarker, markerFor, suppressionInsert } from "../core/suppress.ts";
+import { anchorProblem, checkSuppressionReason, markerFor, placeSuppression, type PlaceResult } from "../core/suppress.ts";
 import { FolderChanges } from "./changes.ts";
 import { changedFiles, discoverGit, fromRelative, isIgnored, relativeTo, textAt, watchGit, type GitInfo } from "./git.ts";
 import { registerMcp, type McpRegistration } from "./mcp.ts";
@@ -353,9 +353,15 @@ export class Controller implements vscode.Disposable {
     await this.bind(fstate);
   }
 
+  /** Another repository or branch in the folder: nothing read or chosen for the one before is used for it. */
+  private sourceChanged(f: FolderState): void {
+    if (this.adviceShown?.f === f) this.adviceShown = null;
+  }
+
   /** Read the folder's git remote and branch, and (when signed in) the repository's findings. */
   private async bind(f: FolderState): Promise<void> {
     f.git = await discoverGit(f.folder.uri);
+    this.sourceChanged(f);
     await this.watch(f);
     if (!this.signedIn) { this.changed(); return; }
     await f.repo.setSource(f.git?.source ?? null, f.git?.remoteProblem ?? null);
@@ -441,7 +447,7 @@ export class Controller implements vscode.Disposable {
       f.git = await discoverGit(f.folder.uri);
       if (f.git?.root.toString() !== root) await this.watch(f);
       f.changes.markStale();
-      if (key(f.git) !== before) await f.repo.setSource(f.git?.source ?? null, f.git?.remoteProblem ?? null);
+      if (key(f.git) !== before) { this.sourceChanged(f); await f.repo.setSource(f.git?.source ?? null, f.git?.remoteProblem ?? null); }
       else if (force && !f.repo.name) { await f.repo.setSource(null); await f.repo.setSource(f.git?.source ?? null, f.git?.remoteProblem ?? null); }
       else await f.repo.refresh();
       await this.loadRequests(f);
@@ -709,28 +715,48 @@ export class Controller implements vscode.Disposable {
     if (!this.guard()) return;
     const hit = this.findingFrom(arg);
     if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
-    const { f, finding } = hit;
-    const marker = markerFor(finding);
+    const { f } = hit;
+    const marker = markerFor(hit.finding);
     if (!marker.ok) { void info(`Valystrum: ${marker.message}`); return; }
-    const uri = fromRelative(f.git?.root ?? f.folder.uri, finding.file);
+    const uri = fromRelative(f.git?.root ?? f.folder.uri, hit.finding.file);
     let doc: vscode.TextDocument;
-    try { doc = await vscode.workspace.openTextDocument(uri); } catch { void warn(`Valystrum: ${plainLabel(finding.file, 80)} could not be opened, so no comment was added.`); return; }
-    const style = commentStyleOf(doc.languageId);
-    if (!style) { void info(`Valystrum: the extension does not know how to write a comment in this kind of file (${plainLabel(doc.languageId, 40)}), so nothing was added. You can still ask to close the finding in Valystrum.`); return; }
-    const at = Math.min(Math.max(0, finding.line - 1), doc.lineCount - 1);
-    if (hasMarker(at > 0 ? doc.lineAt(at - 1).text : undefined, marker.marker)) { void info("Valystrum: the line above already says this finding is not a problem here. Save the file to check it again."); return; }
+    try { doc = await vscode.workspace.openTextDocument(uri); } catch { void warn(`Valystrum: ${plainLabel(hit.finding.file, 80)} could not be opened, so no comment was added.`); return; }
+    // Where it would go is worked out before the reason is asked for, and again after: the file may change meanwhile.
+    const before = await this.placeFor(f, doc, hit.finding, marker.marker, "x");
+    if (!before.ok) { void info(`Valystrum: ${before.message}`); return; }
     const reason = await this.prompts.notAProblemReason(checkSuppressionReason);
     if (reason === undefined) return;
-    const lineNow = at < doc.lineCount ? doc.lineAt(at).text : "";
-    const insert = suppressionInsert({ style, marker: marker.marker, reason, lineText: lineNow, eol: doc.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n" });
-    if (!insert.ok) { void info(`Valystrum: ${insert.message}`); return; }
+    const finding = resolveFinding(f.repo.forFile(hit.finding.file, "low", true), hit.finding);
+    if (!finding) { void info("Valystrum: the finding is no longer in this file as Valystrum last checked it, so nothing was added."); return; }
+    const placed = await this.placeFor(f, doc, finding, marker.marker, reason);
+    if (!placed.ok) { void info(`Valystrum: ${placed.message}`); return; }
+    const { line, replace, text, how } = placed.edit;
     const edit = new vscode.WorkspaceEdit();
-    edit.insert(uri, new vscode.Position(at, 0), insert.text);
+    if (replace) edit.replace(uri, doc.lineAt(line).range, text); else edit.insert(uri, new vscode.Position(line, 0), text);
     if (!(await vscode.workspace.applyEdit(edit))) { void warn("Valystrum: the comment could not be added. The file may be read-only or changed meanwhile."); return; }
-    await vscode.window.showTextDocument(doc, { selection: new vscode.Range(at, 0, at, 0) });
-    note("Valystrum: the comment is added. Save the file and the finding is checked again; commit it and the pipeline reads it too.");
+    await vscode.window.showTextDocument(doc, { selection: new vscode.Range(line, 0, line, 0) });
+    const where = how === "combined" ? "added to the nosemgrep comment above the line" : how === "inline" ? "added at the end of the line, so the directive above it stays where it works" : "added";
+    note(`Valystrum: the comment is ${where}. Save the file and the finding is checked again; commit it and the pipeline reads it too.`);
     const canAsk = finding.register !== null && !this.whyNot("exceptionRequests", finding) && !isQuiet(finding) && requestFor(f.requests.requests, finding.register.id)?.state !== "pending";
     if (canAsk && (await this.prompts.offerAskToClose())) await this.askToClose({ f, finding }, reason);
+  }
+
+  /**
+   * Where "Not a problem here" writes for this finding in the document as it is now (core/suppress.ts), after checking that
+   * the finding's line is still the line it was found on. The CI text is read first; the document's lines are taken last,
+   * with no wait between them and the edit that follows.
+   */
+  private async placeFor(f: FolderState, doc: vscode.TextDocument, finding: Finding, marker: string, reason: string): Promise<PlaceResult> {
+    let ciLines: string[] | null | undefined;
+    if (finding.provenance.kind === "ci") {
+      const commit = finding.provenance.commitSha;
+      const text = isCommitId(commit) && f.git ? await textAt(f.git.root, commit, finding.file).catch(() => null) : null;
+      ciLines = text === null ? null : text.split(/\r?\n/);
+    }
+    const lines = Array.from({ length: doc.lineCount }, (_, i) => doc.lineAt(i).text);
+    const problem = anchorProblem({ finding, lines, ciLines });
+    if (problem) return { ok: false, message: problem };
+    return placeSuppression({ languageId: doc.languageId, lines, at: finding.line - 1, marker, reason, eol: doc.eol === vscode.EndOfLine.CRLF ? "\r\n" : "\n" });
   }
 
   /**
@@ -741,9 +767,10 @@ export class Controller implements vscode.Disposable {
   async fixWithAssistant(arg?: unknown): Promise<void> {
     if (!this.guard()) return;
     const fromPanel = !!arg && typeof arg === "object" && (arg as { from?: unknown }).from === FROM_PANEL;
-    // The page's button means the finding the page shows, also after its file was checked again (a new key) or edited.
+    // The page's button means the finding the page shows, as it is now: its file may have been checked again (a new key)
+    // or edited (a new line) since the page opened. Found again by rule and file at the nearest line, else as the page has it.
     const shown = this.adviceShown && [...this.folders.values()].includes(this.adviceShown.f) ? this.adviceShown : null;
-    const hit = fromPanel ? shown : this.findingFrom(arg);
+    const hit = fromPanel ? shown && { f: shown.f, finding: resolveFinding(shown.f.repo.forFile(shown.finding.file, "low", true), shown.finding) ?? shown.finding } : this.findingFrom(arg);
     if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
     const { f, finding } = hit;
     let advice: IdeAdvice | null = null;

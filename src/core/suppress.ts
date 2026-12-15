@@ -6,7 +6,7 @@
  * from the file's own text (lexical.ts); when that cannot be told safely, nothing is written. No editor imports.
  */
 import { lineStates } from "./lexical.ts";
-import type { Finding } from "./model.ts";
+import { scannedLine, type Finding } from "./model.ts";
 
 export interface CommentStyle { open: string; close: string }
 
@@ -103,6 +103,22 @@ function combined(line: string, id: string, reason: string): string {
   const ids = (sep ? tail.slice(0, sep.index) : tail).trimEnd();
   const said = sep ? tail.slice(sep.index).trimEnd() : "";
   return `${m[1]}${ids}, ${id}${said ? `${said}; ${id}: ${reason}` : ` -- ${id}: ${reason}`}${close}`;
+}
+
+/**
+ * Why the finding's line in the file as it is now (`lines`) cannot be trusted to be the line it was found on, or null when
+ * it can. A check of the saved file follows every edit, and an edit of the line itself makes it `moved`. A CI finding's
+ * line is of the commit CI scanned: its text there (`ciLines`, from git; null when git cannot give it) must still be the
+ * line's text. A line past the end is refused, never moved to the last line.
+ */
+export function anchorProblem(o: { finding: Pick<Finding, "key" | "line" | "moved" | "provenance">; lines: readonly string[]; ciLines?: readonly string[] | null }): string | null {
+  const f = o.finding;
+  if (f.moved) return "the finding's line was edited since it was checked, so its place is a guess and nothing was added. Save the file to check it again, then try again.";
+  if (f.line < 1 || f.line > o.lines.length) return "the finding's line is past the end of the file as it is now, so nothing was added. Save the file to check it again.";
+  if (f.provenance.kind === "preview") return null;
+  const was = o.ciLines?.[scannedLine(f) - 1];
+  if (was === undefined || was.trim() !== o.lines[f.line - 1]!.trim()) return "this line may not be the one Valystrum's last scan found the finding on (the file changed since, or that commit is not on this machine), so nothing was added. Save the file to check it as it is now, then try again.";
+  return null;
 }
 
 /** Where the comment goes: a new line above the finding's (`line`, from 0), or a line changed in place. */

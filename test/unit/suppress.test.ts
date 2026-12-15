@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import { LEXED_LANGUAGES, lineStates } from "../../src/core/lexical.ts";
-import { checkSuppressionReason, cleanReason, commentStyleOf, hasMarker, JSX_COMMENT, markerFor, placeSuppression, REASON_MAX, suppressionInsert, type CommentStyle } from "../../src/core/suppress.ts";
+import { anchorProblem, checkSuppressionReason, cleanReason, commentStyleOf, hasMarker, JSX_COMMENT, markerFor, placeSuppression, REASON_MAX, suppressionInsert, type CommentStyle } from "../../src/core/suppress.ts";
 
 const insert = (languageId: string, marker: string, reason: string, lineText = "    run(x)", eol: "\n" | "\r\n" = "\n") => {
   const style = commentStyleOf(languageId);
@@ -160,5 +160,26 @@ describe("what the scanner reads", () => {
     assert.equal(hasMarker("  // nosemgrep: rule.id -- fine", "nosemgrep: rule.id"), true);
     assert.equal(hasMarker("  // nosemgrep: rule.id.other -- fine", "nosemgrep: rule.id"), false);
     assert.equal(hasMarker(undefined, "nosemgrep: rule.id"), false);
+  });
+});
+
+describe("the line the comment is for", () => {
+  const lines = ["import x;", "", "eval(input);", ""];
+  const preview = { key: "preview:SAST-r:src/a.ts:3", line: 3, moved: false, provenance: { kind: "preview" as const, at: 0, cached: false, ciCommit: null } };
+  const ci = { key: "ci:SAST-r:src/a.ts:5", line: 3, moved: false, provenance: { kind: "ci" as const, commitSha: "a".repeat(40), scannedAt: "", branch: "main", otherBranch: false } };
+  it("is a check's line as the editor moved it with every edit", () => {
+    assert.equal(anchorProblem({ finding: preview, lines }), null);
+    assert.match(anchorProblem({ finding: { ...preview, moved: true }, lines })!, /was edited since it was checked/);
+  });
+  it("is refused past the end of the file, never moved onto the last line", () => {
+    assert.match(anchorProblem({ finding: { ...preview, line: 5 }, lines })!, /past the end/);
+    assert.match(anchorProblem({ finding: { ...preview, line: 0 }, lines })!, /past the end/);
+  });
+  it("is a CI finding's line only while its text is the text CI scanned on its own line there", () => {
+    const scanned = ["a", "b", "c", "d", "  eval(input);  "];
+    assert.equal(anchorProblem({ finding: ci, lines, ciLines: scanned }), null, "CI's line 5 is the editor's line 3 now, white space aside");
+    assert.match(anchorProblem({ finding: ci, lines, ciLines: ["a", "b", "c", "d", "eval(other);"] })!, /may not be the one/);
+    assert.match(anchorProblem({ finding: ci, lines, ciLines: ["a"] })!, /may not be the one/, "the line is not in CI's text");
+    assert.match(anchorProblem({ finding: ci, lines, ciLines: null })!, /may not be the one/, "the commit is not on this machine");
   });
 });

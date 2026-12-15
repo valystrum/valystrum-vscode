@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import type { IdeFindings, IdePreviewFinding } from "../../src/core/contract.ts";
 import {
-  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, END_OF_LINE, hoverModel, isQuiet, levelOf, lineSpan, normaliseSeverity, noticeText, placeOf, plainLabel, utf16Offset, previewFindings, shiftFinding, since,
+  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, END_OF_LINE, hoverModel, isQuiet, levelOf, lineSpan, normaliseSeverity, noticeText, placeOf, plainLabel, utf16Offset, previewFindings, resolveFinding, scannedLine, shiftFinding, since,
   type Finding,
 } from "../../src/core/model.ts";
 import { readSnapshot, redactForStorage, toSnapshot } from "../../src/core/cache.ts";
@@ -160,6 +160,29 @@ describe("a finding follows the file's edits", () => {
   });
   it("moves its end line with it", () => {
     assert.equal(shiftFinding({ ...base, endLine: 12 }, edit(1, 0, 1, 0, "\n\n")).endLine, 14);
+  });
+  it("is moved, not edited, when whole lines right above it are removed or replaced (as the editor reverts a file)", () => {
+    const up = shiftFinding(base, edit(9, 0, 10, 0, ""));
+    assert.deepEqual([up.line, up.moved], [9, false]);
+    const same = shiftFinding(base, edit(8, 0, 10, 0, "a\nb\n"));
+    assert.deepEqual([same.line, same.moved], [10, false]);
+    assert.equal(shiftFinding(base, edit(9, 0, 10, 3, "")).moved, true, "an edit into its line");
+    assert.equal(shiftFinding(base, edit(9, 0, 10, 0, "x")).moved, true, "text joined onto its line");
+  });
+});
+
+describe("the finding a person chose, found again", () => {
+  const [a] = ciFindings(data());
+  const list = [{ ...a!, key: "preview:x:src/a.ts:14", line: 14 }, { ...a!, key: "preview:x:src/a.ts:30", line: 30 }, { ...a!, key: "other", ruleId: "SAST-other", line: 11 }];
+  it("is the same one by its key, else the same rule in the same file at the nearest line, else none", () => {
+    assert.equal(resolveFinding([...list, a!], a!), a);
+    assert.equal(resolveFinding(list, a!)?.line, 14, "line 10 was checked again: 14 is nearer than 30, and another rule never counts");
+    assert.equal(resolveFinding(list, { ...a!, file: "src/b.ts" }), null);
+    assert.equal(resolveFinding(list, { ...a!, kind: "iac" }), null);
+  });
+  it("keeps CI's own line in its key, for the commit CI scanned", () => {
+    assert.equal(scannedLine(a!), 10);
+    assert.equal(scannedLine(shiftFinding(a!, { startLine: 1, startChar: 0, endLine: 1, endChar: 0, text: "\n" })), 10);
   });
 });
 

@@ -735,6 +735,7 @@ test("Fix with my assistant: one prompt with the finding, the advice and the lin
   // The test window is not focused, so the system clipboard cannot be read back: the extension's copy is taken here instead.
   api.setCopy(async (text) => { copied = text; });
   const sent = (await log()).length;
+  const doc = await vscode.workspace.openTextDocument(file("src/a.ts"));
   try {
     await vscode.commands.executeCommand("valystrum.fixWithAssistant", { finding: f });
     const prompt = await waitFor("the copied prompt", () => copied || undefined);
@@ -742,14 +743,28 @@ test("Fix with my assistant: one prompt with the finding, the advice and the lin
     const chat = (await vscode.commands.getCommands(true)).includes("workbench.action.chat.open");
     if (chat) assert.ok((offered as Array<{ command: string }> | null)?.some((t) => t.command === "workbench.action.chat.open"), "the editor's own chat is offered");
     else assert.equal(offered, null, "no chat client: copied, with no picker");
-    // The how-to-fix page's button: the finding that page shows.
+    assert.ok(prompt.includes(`Where: src/a.ts, line ${f.line}.`), "the finding's line as it is now");
+    // The how-to-fix page's button: the finding that page shows, found again as it is now (the file was checked again since).
     copied = "";
     await vscode.commands.executeCommand("valystrum.fixWithAssistant", { from: "panel" });
-    assert.ok((await waitFor("the page's prompt", () => copied || undefined)).includes(`(rule ${SQLI})`));
+    const fromPage = await waitFor("the page's prompt", () => copied || undefined);
+    assert.ok(fromPage.includes(`(rule ${SQLI})`) && fromPage.includes(`Where: src/a.ts, line ${f.line}.`), fromPage);
+    // Unsaved changes: the finding moves with them, and no code goes, since only the text a check read may.
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(doc.uri, new vscode.Position(0, 0), "// not saved\n");
+    await vscode.workspace.applyEdit(edit);
+    const moved = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === SQLI)!;
+    assert.equal(moved.line, f.line + 1);
+    copied = "";
+    await vscode.commands.executeCommand("valystrum.fixWithAssistant", { finding: moved });
+    const unsaved = await waitFor("the prompt of an unsaved file", () => copied || undefined);
+    assert.ok(unsaved.includes(`Where: src/a.ts, line ${moved.line}.`) && unsaved.includes("it is not included here") && !unsaved.includes("db.query"), unsaved);
     assert.deepEqual((await log()).slice(sent).filter((l) => l.method === "POST").map((l) => l.path), [], "nothing is sent for it");
   } finally {
     api.setPrompts({});
     api.setCopy((text) => vscode.env.clipboard.writeText(text));
+    await vscode.window.showTextDocument(doc);
+    await vscode.commands.executeCommand("workbench.action.files.revert");
   }
 });
 

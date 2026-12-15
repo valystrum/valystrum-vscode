@@ -209,12 +209,30 @@ export function shiftFinding(f: Finding, e: Edit): Finding {
   if (delta === 0 && e.startLine === e.endLine && f.line !== e.startLine) return f;
   if (f.line > e.endLine) return delta === 0 ? f : { ...f, line: f.line + delta, endLine: f.endLine === null ? null : f.endLine + delta };
   if (f.line < e.startLine) return f;
-  // Whole lines inserted in front of this one: it moved down, it was not edited.
-  if (e.startLine === e.endLine && e.startChar === 0 && e.endChar === 0 && e.text.endsWith("\n")) {
-    return { ...f, line: f.line + added, endLine: f.endLine === null ? null : f.endLine + added };
+  // Whole lines inserted in front of this one, or whole lines above it replaced or removed (an edit that ends at the start
+  // of its line): it moved, it was not edited.
+  if (f.line === e.endLine && e.startChar === 0 && e.endChar === 0 && (e.text === "" || e.text.endsWith("\n"))) {
+    return delta === 0 ? f : { ...f, line: f.line + delta, endLine: f.endLine === null ? null : f.endLine + delta };
   }
   return f.moved ? f : { ...f, moved: true };
 }
+
+/**
+ * The finding a person chose, in the file's findings as they are now: the same one (its key), else the same rule of the
+ * same kind in the same file at the nearest line (a check of the saved file gives findings new keys), else null.
+ */
+export function resolveFinding(list: readonly Finding[], wanted: Pick<Finding, "key" | "kind" | "ruleId" | "file" | "line">): Finding | null {
+  const same = list.find((x) => x.key === wanted.key);
+  if (same) return same;
+  let best: Finding | null = null;
+  for (const x of list) {
+    if (x.kind === wanted.kind && x.ruleId === wanted.ruleId && x.file === wanted.file && (!best || Math.abs(x.line - wanted.line) < Math.abs(best.line - wanted.line))) best = x;
+  }
+  return best;
+}
+
+/** The line a CI finding had in the commit CI scanned (the last part of its key, ciFindings), before the editor moved it with edits. */
+export const scannedLine = (f: Pick<Finding, "key">): number => Number(f.key.slice(f.key.lastIndexOf(":") + 1));
 
 // ── Describing a finding ─────────────────────────────────────────────────────
 
