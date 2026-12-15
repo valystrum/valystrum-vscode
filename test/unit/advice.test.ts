@@ -75,6 +75,12 @@ describe("the how-to-fix page", () => {
     assert.deepEqual(html.match(/href="[^"]*"/g), ['href="https://v.test/next/findings/f1"']);
     assert.equal(html.split("<pre>F</pre>").length, 2, "the same fix is said once");
   });
+  it("has the assistant button only when given, as the one command link the page may follow", () => {
+    const href = "command:valystrum.fixWithAssistant?%5B%7B%22from%22%3A%22panel%22%7D%5D";
+    const html = adviceHtml(finding, advice, { note: null, link: null, assistant: href });
+    assert.deepEqual(html.match(/href="[^"]*"/g), [`href="${href}"`]);
+    assert.ok(html.includes(">Fix with my assistant</a>"));
+  });
   it("without advice shows what the finding has", () => {
     const html = adviceHtml(finding, null, { note: "none", link: null });
     assert.ok(html.includes("<pre>M</pre>") && html.includes("<pre>F</pre>") && html.includes("none"));

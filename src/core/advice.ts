@@ -37,7 +37,7 @@ const example = (heading: string, code: string): string => (code.trim() ? `<h3>$
 /** The scanner's hint for a rule with no fix of its own (the platform's GENERIC_SAST_HINT): it says nothing about how. */
 const GENERIC_HINT = "Review the flagged expression against the rule guidance";
 
-export function adviceHtml(f: Finding, advice: IdeAdvice | null, o: { note: string | null; link: string | null }): string {
+export function adviceHtml(f: Finding, advice: IdeAdvice | null, o: { note: string | null; link: string | null; assistant?: string }): string {
   return page("How to fix", [
     `<h2>${escapeHtml(f.title || f.ruleId)}</h2>`,
     `<p class="where">${escapeHtml(`${f.file}:${f.line}, ${f.severity} severity, ${describeProvenance(f.provenance)}`)}</p>`,
@@ -48,6 +48,7 @@ export function adviceHtml(f: Finding, advice: IdeAdvice | null, o: { note: stri
     example("Bad example", advice?.bad ?? ""),
     example("Good example", advice?.good ?? ""),
     `<p class="meta">${escapeHtml([f.cwe, `Rule ${f.ruleId}`].filter(Boolean).join(". "))}</p>`,
+    o.assistant ? `<p><a href="${escapeHtml(o.assistant)}">Fix with my assistant</a></p>` : "",
     o.link ? `<p><a href="${escapeHtml(o.link)}">Open in Valystrum</a></p>` : "",
   ].filter(Boolean).join("\n"));
 }
