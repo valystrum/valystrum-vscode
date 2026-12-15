@@ -11,7 +11,7 @@ import { toSnapshot, type Snapshot } from "./cache.ts";
 import { isRepositoryPath } from "./paths.ts";
 import { isCommitId } from "./repo.ts";
 import {
-  atLeast, ciFindings, previewFindings, shiftFinding, isQuiet, compareSeverity, type Context, type Edit, type Finding, type Severity,
+  atLeast, ciFindings, lineSpan, previewFindings, shiftFinding, isQuiet, compareSeverity, type Context, type Edit, type Finding, type Severity,
 } from "./model.ts";
 
 export type RepoState =
@@ -210,8 +210,8 @@ export class RepoController {
       if (text !== null) earlier.set(f.path, text.split(/\r?\n/));
     }
     if (this.disposed || gen !== this.generation) return;
-    // CI's own line of each finding (the editor moves `line` with edits), and only while the same commit is on screen.
-    const scanned = (this.data?.scan?.commitSha || null) === ciCommit && this.data ? new Map(ciFindings(this.data).map((c) => [c.key, c.line])) : new Map<string, number>();
+    // CI's own lines of each finding (the editor moves them with edits), and only while the same commit is on screen.
+    const scanned = (this.data?.scan?.commitSha || null) === ciCommit && this.data ? new Map(ciFindings(this.data).map((c) => [c.key, c])) : new Map<string, Finding>();
     for (const f of files) {
       if (!isRepositoryPath(f.path)) { this.leftOutPreviews.set(f.path, f.findings.length); continue; }
       this.unreadFiles.delete(f.path);
@@ -219,7 +219,7 @@ export class RepoController {
       // never on this machine) nothing is matched and every finding is shown as new: the editor's own copy of the line
       // cannot say what CI scanned.
       const lines = earlier.get(f.path);
-      const text = (c: Finding) => lines?.[(scanned.get(c.key) ?? 0) - 1];
+      const text = (c: Finding) => { const s = scanned.get(c.key); return lines && s ? lineSpan(lines, s.line, s.endLine) : undefined; };
       const findings = previewFindings({ path: f.path, findings: f.findings, text: f.content }, at, f.cached, this.ci, ciCommit, text);
       this.previews.set(f.path, { at, findings });
     }

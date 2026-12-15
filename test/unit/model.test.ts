@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import type { IdeFindings, IdePreviewFinding } from "../../src/core/contract.ts";
 import {
-  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, END_OF_LINE, hoverModel, isQuiet, levelOf, normaliseSeverity, noticeText, placeOf, plainLabel, utf16Offset, previewFindings, shiftFinding, since,
+  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, END_OF_LINE, hoverModel, isQuiet, levelOf, lineSpan, normaliseSeverity, noticeText, placeOf, plainLabel, utf16Offset, previewFindings, shiftFinding, since,
   type Finding,
 } from "../../src/core/model.ts";
 import { readSnapshot, redactForStorage, toSnapshot } from "../../src/core/cache.ts";
@@ -66,13 +66,13 @@ describe("findings from the last CI scan", () => {
 describe("re-anchoring by a preview scan", () => {
   const ci = ciFindings(data());
   const RULE = "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection";
-  const p = (over: Partial<IdePreviewFinding> = {}): IdePreviewFinding => ({ kind: "sast", ruleId: RULE, title: "SQL injection", message: "", severity: "high", line: 14, endLine: 14, column: 1, endColumn: 9, cwe: "CWE-89", fix: "", suppressed: false, finding: null, ...over });
+  const p = (over: Partial<IdePreviewFinding> = {}): IdePreviewFinding => ({ kind: "sast", ruleId: RULE, title: "SQL injection", message: "", severity: "high", line: 14, endLine: over.line ?? 14, column: 1, endColumn: 9, cwe: "CWE-89", fix: "", suppressed: false, finding: null, ...over });
   const SQL = '  db.query("SELECT * FROM t WHERE n = \'" + name + "\'");';
   /** A file of `n` lines with the given text on the given (1-based) lines, and filler elsewhere. */
   const file = (n: number, at: Record<number, string>) => Array.from({ length: n }, (_, i) => at[i + 1] ?? `const x${i + 1} = ${i + 1};`).join("\n");
-  /** CI's line text for each of its findings, by the line CI gave it. */
-  const earlierOf = (text: string) => (f: Finding) => text.split("\n")[f.line - 1];
-  const accepted = (line: number, id: string) => ({ ...ci[0]!, key: `ci:${RULE}:src/a.ts:${line}`, line, register: { ...ci[0]!.register!, id, number: Number(id.slice(1)), status: "accepted_risk" } });
+  /** CI's lines for each of its findings, by the lines CI gave it. */
+  const earlierOf = (text: string) => (f: Finding) => lineSpan(text.split("\n"), f.line, f.endLine);
+  const accepted = (line: number, id: string) => ({ ...ci[0]!, key: `ci:${RULE}:src/a.ts:${line}`, line, endLine: line, register: { ...ci[0]!.register!, id, number: Number(id.slice(1)), status: "accepted_risk" } });
 
   it("moves a finding to where the saved file has the same line now and keeps the register's context", () => {
     const [m] = previewFindings({ path: "src/a.ts", findings: [p()], text: file(20, { 14: SQL }) }, 1000, false, ci, "abc1234def5678", earlierOf(file(20, { 10: SQL })));
@@ -106,6 +106,24 @@ describe("re-anchoring by a preview scan", () => {
     assert.equal(a!.register, null);
     const [b] = previewFindings({ path: "src/a.ts", findings: [p({ line: 10 })], text: file(20, { 10: SQL }) }, 1, false, [accepted(10, "f7")], null);
     assert.equal(b!.register, null);
+  });
+  it("compares every line of a finding over several lines, not only its first", () => {
+    const call = ["  db.query(", "    \"SELECT * FROM t WHERE n = '\" + name + \"'\");"];
+    const ci2 = [{ ...accepted(10, "f7"), endLine: 11 }];
+    const before = earlierOf(file(20, { 10: call[0]!, 11: call[1]! }));
+    const [kept] = previewFindings({ path: "src/a.ts", findings: [p({ line: 12, endLine: 13 })], text: file(20, { 12: call[0]!, 13: call[1]! }) }, 1, false, ci2, null, before);
+    assert.equal(kept!.register?.status, "accepted_risk", "both lines the same, moved down by two");
+    const [changed] = previewFindings({ path: "src/a.ts", findings: [p({ line: 10, endLine: 11 })], text: file(20, { 10: call[0]!, 11: "    \"DROP TABLE t\");" }) }, 1, false, ci2, null, before);
+    assert.equal(changed!.register, null, "the first line the same, the second changed: new");
+    const [shorter] = previewFindings({ path: "src/a.ts", findings: [p({ line: 10, endLine: 10 })], text: file(20, { 10: call[0]!, 11: call[1]! }) }, 1, false, ci2, null, before);
+    assert.equal(shorter!.register, null, "another extent is another finding");
+  });
+  it("reads a span only when all its lines are there", () => {
+    assert.deepEqual(lineSpan(["a", "b", "c"], 2, 3), ["b", "c"]);
+    assert.deepEqual(lineSpan(["a", "b", "c"], 2, null), ["b"]);
+    assert.deepEqual(lineSpan(["a", "b", "c"], 3, 1), ["c"], "an end before the start is one line");
+    assert.equal(lineSpan(["a", "b", "c"], 3, 4), undefined);
+    assert.equal(lineSpan(["a"], 0, null), undefined);
   });
   it("matches only the same rule", () => {
     const [m] = previewFindings({ path: "src/a.ts", findings: [p({ ruleId: "other", line: 10 })], text: file(20, { 10: SQL }) }, 1, false, [accepted(10, "f7")], null, earlierOf(file(20, { 10: SQL })));
