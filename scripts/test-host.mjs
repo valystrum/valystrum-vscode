@@ -59,6 +59,8 @@ async function run(name, entry, { trusted }) {
     "security.workspace.trust.banner": "never",
     "telemetry.telemetryLevel": "off", "update.mode": "none", "workbench.startupEditor": "none", "extensions.autoUpdate": false,
     "git.autofetch": false, "git.openRepositoryInParentFolders": "never",
+    // The fixture is all committed, so the default (only changed lines) would hide its findings: the tests of the filter switch it on.
+    "valystrum.showOnlyChangedLines": false,
   }));
   const dir = fixture(name);
   // CI's scan names the fixture's own commit, so the editor's git can read what CI scanned.

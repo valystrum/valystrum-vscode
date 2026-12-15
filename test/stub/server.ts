@@ -41,6 +41,9 @@ export interface StubConfig {
   advice: Record<string, { what: string; why: string; fix: string; bad: string; good: string }>;
   /** The commit the sample's CI scan names: the harness sets the fixture's own, so the editor's git can read it. */
   commitSha: string;
+  /** The gate read's rule (docs/preflight-contract.md) and whether a pipeline is connected; offered only when `features` lists "gate". */
+  gate: { block: string[]; source: string; mode: string } | null;
+  pipelineConnected: boolean;
 }
 
 const SAMPLE_COMMIT = "abc1234def5678abc1234def5678abc1234def56";
@@ -90,6 +93,9 @@ const defaults = (): StubConfig => ({
     "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection": { what: "A query is built from text <b>as sent</b>.", why: "A caller can change the query.", fix: "Pass the value as a parameter.", bad: "db.query(\"SELECT \" + name);\n", good: "db.query(\"SELECT ?\", [name]); // [run](command:workbench.action.terminal.new)" },
   },
   commitSha: SAMPLE_COMMIT,
+  // What the platform answers today: its fixed rule, as the organisation's default.
+  gate: { block: ["critical", "high"], source: "organisation", mode: "block" },
+  pipelineConnected: true,
 });
 
 /** The skeleton the platform compares a client_name by (app/lib/oauth/client-name.ts), in short: lookalikes of i, l and 1 fold together. */
@@ -241,7 +247,7 @@ export async function startStub(): Promise<{ url: string; port: number; close():
       if (!a || a.expires < Date.now() || a.grant.revoked) return json(res, 401, { ok: false, error: { code: "invalid_token", message: "Sign in to Valystrum again from your editor." } }, h);
 
       // The routes v0.56.0 added: an older Valystrum answers 404 with no body.
-      const newRoute = path === "/api/ide/session" || path === "/api/ide/exception-requests" || path === "/api/ide/explain" || path === "/api/ide/ai-inventory" || path === "/api/ide/crypto-inventory" || path === "/api/ide/advice";
+      const newRoute = path === "/api/ide/session" || path === "/api/ide/exception-requests" || path === "/api/ide/explain" || path === "/api/ide/ai-inventory" || path === "/api/ide/crypto-inventory" || path === "/api/ide/advice" || path === "/api/ide/gate";
       if (config.older && newRoute) { res.writeHead(404); return res.end(); }
       const refuse = (status: number, code: string, message: string) => json(res, status, { ok: false, error: { code, message } }, h);
       /** The repository a request names by `repo` or by `remote`, or the refusal the platform gives. */
@@ -285,6 +291,13 @@ export async function startStub(): Promise<{ url: string; port: number; close():
         if (repo === null) return;
         if (!config.knownRepos.some((r) => r.toLowerCase() === String(repo).toLowerCase())) return refuse(404, "unknown_repository", "Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan.");
         return json(res, 200, { ok: true, data: { repository: { id: "r1", fullName: String(repo) }, items: config.aiItems, truncated: config.aiTruncated } }, h);
+      }
+      if (path === "/api/ide/gate" && req.method === "GET") {
+        if (Object.keys(query).some((k) => k !== "repo" && k !== "remote")) return refuse(400, "invalid_request", "Name the repository with repo or with remote, one of them, and nothing else.");
+        const repo = named(query["repo"], query["remote"]);
+        if (repo === null) return;
+        if (!config.knownRepos.some((r) => r.toLowerCase() === String(repo).toLowerCase())) return refuse(404, "unknown_repository", "Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan.");
+        return json(res, 200, { ok: true, data: { repository: { id: "r1", fullName: String(repo) }, pipelineConnected: config.pipelineConnected, gate: config.gate } }, h);
       }
       if (path === "/api/ide/advice" && req.method === "GET") return json(res, 200, { ok: true, data: { rule: query["rule"] ?? "", advice: config.advice[query["rule"] ?? ""] ?? null } }, h);
       if (path === "/api/ide/explain" && req.method === "POST") {

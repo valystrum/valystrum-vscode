@@ -14,9 +14,16 @@ const MARKER = "CONTENT_MARKER_7f3a";
 
 type Found = { key: string; ruleId: string; title: string; file: string; line: number; register: { id: string } | null };
 type TestApi = {
-  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void>; offers(f: "bom" | "exceptionRequests" | "explain" | "aiInventory" | "cryptoInventory" | "advice"): boolean };
+  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void>; offers(f: "bom" | "exceptionRequests" | "explain" | "aiInventory" | "cryptoInventory" | "advice" | "gate"): boolean };
   setOpenExternal(fn: (uri: vscode.Uri) => Thenable<boolean>): void;
-  setPrompts(p: { pickKind(title: string): Thenable<"false_positive" | "accepted_risk" | undefined>; askReason(validate: (v: string) => string | undefined): Thenable<string | undefined> }): void;
+  setCopy(fn: (text: string) => Thenable<void>): void;
+  setPrompts(p: Partial<{
+    pickKind(title: string): Thenable<"false_positive" | "accepted_risk" | undefined>;
+    askReason(validate: (v: string) => string | undefined): Thenable<string | undefined>;
+    notAProblemReason(validate: (v: string) => string | undefined): Thenable<string | undefined>;
+    offerAskToClose(): Thenable<boolean>;
+    pickAssistant(targets: Array<{ label: string; command: string; takesText: boolean }>): Thenable<{ label: string; command: string; takesText: boolean } | "copy" | undefined>;
+  }>): void;
   explanation(): string | null;
   recommendation(): string | null;
   ageSession(): void;
@@ -26,7 +33,7 @@ type TestApi = {
   mcpAvailable(): boolean;
   mcpEnabled(): boolean;
   stateDump(): string;
-  folders(): Array<{ repo: { state: { kind: string }; name: string | null; all(min: string, quiet: boolean): Found[] }; requests: { requests: Array<{ id: string; state: string; findingId: string; decisions: unknown[] }> }; inventory: { loaded: boolean; truncated: boolean; items: Array<{ kind: string; name: string }> }; crypto: { items: unknown[]; loaded: boolean } }>;
+  folders(): Array<{ verdict: { kind: string; blocking?: Found[]; older?: number; why?: string } | null; repo: { state: { kind: string }; name: string | null; all(min: string, quiet: boolean): Found[] }; requests: { requests: Array<{ id: string; state: string; findingId: string; decisions: unknown[] }> }; inventory: { loaded: boolean; truncated: boolean; items: Array<{ kind: string; name: string }> }; crypto: { items: unknown[]; loaded: boolean } }>;
 };
 let api: TestApi;
 /** The sign-in part's test hooks: it runs in the same (local) extension host here. */
@@ -329,6 +336,8 @@ test("package names go only for a manifest of the open repository: never a neste
 });
 
 test("Scan changed files sends what is saved on disk, never text typed and not saved", async () => {
+  // A new saved text: Scan changed files leaves out a file already checked as it is now, and c.ts was checked above.
+  await fsp.appendFile(join(FIXTURE, "src", "c.ts"), "export const d = 2;\n");
   const doc = await vscode.workspace.openTextDocument(file("src/c.ts"));
   const editor = await vscode.window.showTextDocument(doc);
   await editor.edit((e) => e.insert(new vscode.Position(0, 0), "// UNSAVED_7d2e\n"));
@@ -527,7 +536,8 @@ test("How to fix: on the lightbulb and from a finding in the panel, with the rul
   assert.equal(vscode.window.activeTextEditor!.selection.active.line, f.line - 1);
   const html = api.recommendation()!;
   for (const want of ["What was found", "Why it matters", "How to fix it", "Bad example", "Good example", "CWE-89", "A caller can change the query.", "&lt;b&gt;as sent&lt;/b&gt;", `href="${STUB}/next/findings/f1"`]) assert.ok(html.includes(want), want);
-  assert.ok(!/<script|<b>|href="command:/i.test(html), "nothing of the server's text is markup");
+  assert.ok(!/<script|<b>/i.test(html), "nothing of the server's text is markup");
+  assert.deepEqual(html.match(/href="command:[^"]*"/g), [`href="command:valystrum.fixWithAssistant?${encodeURIComponent(JSON.stringify([{ from: "panel" }]))}"`], "the one command link is the extension's own button");
   const read = await calls("/api/ide/advice");
   assert.deepEqual(read.map((l) => [l.method, l.query, l.body]), [["GET", { rule: "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection" }, undefined]]);
   await vscode.commands.executeCommand("valystrum.howToFix", { finding: f });
@@ -631,6 +641,116 @@ test("an older Valystrum (no such route) switches the new features off, keeps th
   }
   await vscode.commands.executeCommand("valystrum.refresh");
   await waitFor("offered again", () => api.controller.offers("explain") && api.controller.offers("exceptionRequests"));
+});
+
+const ALL_FEATURES = ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory", "advice"];
+const SQLI = "SAST-rules_lgpl_javascript_database_rule-node-sqli-injection";
+
+test("a Valystrum that does not list the gate shows no verdict, and is never asked for one", async () => {
+  assert.equal(api.controller.offers("gate"), false);
+  assert.deepEqual(await calls("/api/ide/gate"), []);
+  assert.equal(api.folders()[0]!.verdict, null);
+});
+
+test("with the gate: only findings on changed lines are shown, and the verdict judges every finding of each changed file", async () => {
+  const cfg = () => vscode.workspace.getConfiguration("valystrum");
+  const preview = (ruleId: string, line: number) => ({ kind: "sast", ruleId, title: "t", message: "", severity: "high", line, endLine: line, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null });
+  // Left by the package test: files git lists as new that the editor never sends (node_modules) or has no rules for.
+  await fsp.rm(join(FIXTURE, "node_modules"), { recursive: true, force: true });
+  await fsp.rm(join(FIXTURE, "apps"), { recursive: true, force: true });
+  await fsp.writeFile(join(FIXTURE, "src", "gate.ts"), "export const ok = 1;\neval(gateInput);\n");
+  await control("config", { features: [...ALL_FEATURES, "gate"], scanFindings: { "src/a.ts": [preview(SQLI, 4)], "src/gate.ts": [preview("SAST-gate-eval", 2)] } });
+  const until = (what: string, kind: string, extra: (v: NonNullable<ReturnType<TestApi["folders"]>[number]["verdict"]>) => boolean = () => true) => waitFor(what, async () => {
+    await vscode.commands.executeCommand("valystrum.scanChanged");
+    await new Promise((r) => setTimeout(r, 700));
+    const v = api.folders()[0]!.verdict;
+    return v?.kind === kind && extra(v) ? v : undefined;
+  }, 20000);
+  try {
+    await vscode.commands.executeCommand("git.refresh");
+    await vscode.commands.executeCommand("valystrum.refresh");
+    const read = await waitFor("the gate read", async () => (await calls("/api/ide/gate"))[0]);
+    assert.equal(read.method, "GET");
+    assert.deepEqual(read.query, { remote: "https://github.com/acme/web.git" });
+    await cfg().update("showOnlyChangedLines", true, vscode.ConfigurationTarget.Global);
+
+    // a.ts changed on line 1 (an earlier test's comment), so its SQL injection on line 4 is older; gate.ts is new.
+    const v = await until("BLOCKED", "blocked", (x) => x.blocking!.length === 2);
+    assert.equal(v.older, 1);
+    assert.deepEqual(v.blocking!.map((f) => f.file).sort(), ["src/a.ts", "src/gate.ts"]);
+    await waitFor("only changed lines shown", () => diags("src/gate.ts").length === 1 && diags("src/a.ts").length === 0 && diags("src/b.ts").length === 0);
+    assert.match(phase().tooltip, /Only findings on lines your branch changed are counted/);
+
+    // The server's rule decides: with only critical blocking, the same files pass.
+    await control("config", { gate: { block: ["critical"], source: "repository", mode: "block" } });
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await until("PASS", "pass");
+
+    // No pipeline and no organisation default: no PASS and no BLOCKED.
+    await control("config", { gate: null, pipelineConnected: false });
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("no gate set", () => api.folders()[0]!.verdict?.kind === "no_gate");
+
+    await cfg().update("showOnlyChangedLines", false, vscode.ConfigurationTarget.Global);
+    await waitFor("every finding shown again", () => diags("src/a.ts").length >= 1 && diags("src/b.ts").length >= 1);
+  } finally {
+    await cfg().update("showOnlyChangedLines", false, vscode.ConfigurationTarget.Global);
+    await control("config", { features: ALL_FEATURES, gate: { block: ["critical", "high"], source: "organisation", mode: "block" }, pipelineConnected: true });
+    await fsp.rm(join(FIXTURE, "src", "gate.ts"), { force: true });
+  }
+  await vscode.commands.executeCommand("valystrum.refresh");
+  await waitFor("the verdict gone with the feature", () => !api.controller.offers("gate") && api.folders()[0]!.verdict === null);
+});
+
+test("Not a problem here: a comment above the line in the file's own form, with the reason; asking to close as well only on a yes", async () => {
+  const d = await waitFor("a finding on src/a.ts", () => diags("src/a.ts")[0]);
+  const titles = ((await vscode.commands.executeCommand("vscode.executeCodeActionProvider", file("src/a.ts"), d.range)) as vscode.CodeAction[]).map((a) => a.title);
+  for (const want of ["Valystrum: not a problem here (add a comment)", "Valystrum: fix with my assistant"]) assert.ok(titles.includes(want), JSON.stringify(titles));
+  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === SQLI)!;
+  let offered = 0;
+  api.setPrompts({ notAProblemReason: async (validate) => { assert.ok(validate("  "), "a reason is required"); return "Only test data\nreaches it"; }, offerAskToClose: async () => { offered++; return false; } });
+  const posts = async () => (await calls("/api/ide/exception-requests")).filter((l) => l.method === "POST").length;
+  const before = await posts();
+  const doc = await vscode.workspace.openTextDocument(file("src/a.ts"));
+  try {
+    await vscode.commands.executeCommand("valystrum.notAProblem", { finding: f });
+    assert.equal(doc.lineAt(f.line - 1).text, "// nosemgrep: rules_lgpl_javascript_database_rule-node-sqli-injection -- Only test data reaches it");
+    assert.equal(doc.lineAt(f.line).text.startsWith("export function find"), true, "the finding's line moved down by one");
+    assert.equal(offered, 1, "asked once whether to ask to close it too");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(await posts(), before, "No sends nothing");
+    assert.ok(doc.isDirty, "an edit the developer saves; nothing is written behind their back");
+  } finally {
+    api.setPrompts({});
+    await vscode.window.showTextDocument(doc);
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+  }
+});
+
+test("Fix with my assistant: one prompt with the finding, the advice and the lines around it; Copy prompt always works", async () => {
+  const f = api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === SQLI)!;
+  let offered: Array<{ command: string }> | null = null;
+  let copied = "";
+  api.setPrompts({ pickAssistant: async (targets) => { offered = targets; return "copy"; } });
+  // The test window is not focused, so the system clipboard cannot be read back: the extension's copy is taken here instead.
+  api.setCopy(async (text) => { copied = text; });
+  const sent = (await log()).length;
+  try {
+    await vscode.commands.executeCommand("valystrum.fixWithAssistant", { finding: f });
+    const prompt = await waitFor("the copied prompt", () => copied || undefined);
+    for (const want of ["Fix only this finding, keep the code's behaviour the same", `(rule ${SQLI})`, "Pass the value as a parameter.", "db.query(\"SELECT * FROM t WHERE n = '\" + name"]) assert.ok(prompt.includes(want), want);
+    const chat = (await vscode.commands.getCommands(true)).includes("workbench.action.chat.open");
+    if (chat) assert.ok((offered as Array<{ command: string }> | null)?.some((t) => t.command === "workbench.action.chat.open"), "the editor's own chat is offered");
+    else assert.equal(offered, null, "no chat client: copied, with no picker");
+    // The how-to-fix page's button: the finding that page shows.
+    copied = "";
+    await vscode.commands.executeCommand("valystrum.fixWithAssistant", { from: "panel" });
+    assert.ok((await waitFor("the page's prompt", () => copied || undefined)).includes(`(rule ${SQLI})`));
+    assert.deepEqual((await log()).slice(sent).filter((l) => l.method === "POST").map((l) => l.path), [], "nothing is sent for it");
+  } finally {
+    api.setPrompts({});
+    api.setCopy((text) => vscode.env.clipboard.writeText(text));
+  }
 });
 
 test("a remote with a password or token in its address is never sent, and the folder says what to fix", async () => {
