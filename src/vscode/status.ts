@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { describeVerdict } from "../core/gate.ts";
-import type { Controller } from "./controller.ts";
+import { SCAN_CHANGED_SENDS, type Controller } from "./controller.ts";
 
 const GATE_TEXT = { pass: "$(pass) PR: pass", blocked: "$(error) PR: blocked", not_checked: "$(question) PR: not checked", no_gate: "$(circle-slash) PR: no gate set", report: "$(info) PR: report only" } as const;
 
@@ -29,8 +29,9 @@ export class StatusView implements vscode.Disposable {
       if (!f?.verdict) { this.gate.hide(); return; }
       const d = describeVerdict(f.verdict, f.changes.defaultBranch);
       this.gate.text = GATE_TEXT[f.verdict.kind];
-      this.gate.tooltip = `Will my PR pass? ${d.detail}`;
-      this.gate.command = f.verdict.kind === "not_checked" && f.verdict.rule ? "valystrum.scanChanged" : "valystrum.findings.focus";
+      const scan = f.verdict.kind === "not_checked" && f.verdict.rule !== null;
+      this.gate.tooltip = `Will my PR pass? ${d.detail}${scan ? `\n\n${SCAN_CHANGED_SENDS}` : ""}`;
+      this.gate.command = scan ? "valystrum.scanChanged" : "valystrum.findings.focus";
       this.gate.show();
     };
     this.sub = c.onDidChange.event(update);

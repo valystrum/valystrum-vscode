@@ -41,7 +41,9 @@ const POLL_MS = 5 * 60_000;
 const info = (text: string, ...items: string[]) => vscode.window.showInformationMessage(noticeText(text), ...items);
 const warn = (text: string) => vscode.window.showWarningMessage(noticeText(text));
 const error = (text: string) => vscode.window.showErrorMessage(noticeText(text));
-const MAX_CHANGED_FILES = 25;
+export const MAX_CHANGED_FILES = 25;
+/** What a click on Scan changed files sends, said before the click. */
+export const SCAN_CHANGED_SENDS = `A click sends up to ${MAX_CHANGED_FILES} changed files to Valystrum to be checked: what git says changed and what your branch changed against the default branch, including what others committed to the branch, as saved on disk.`;
 /** Why a file is not sent, as the end of a sentence. */
 const SKIP_WHY: Record<Skip, string> = { secret_name: "it is a secrets file by its name", bad_path: "its path is not inside the repository", excluded_folder: "it is in an excluded folder", not_scannable: "Valystrum has no rules for this kind of file", too_large: `it is over ${LIMITS.fileBytes.toLocaleString("en-GB")} bytes`, binary: "it is not a text file", generated: "it is generated", empty: "it is empty" };
 /** The argument the how-to-fix page's button passes: the finding the page shows. */
@@ -149,9 +151,9 @@ const defaultPrompts: Prompts = {
     const pick = await vscode.window.showQuickPick(
       [
         ...targets.map((t) => ({ label: t.label, description: t.takesText ? "the prompt goes in its input; you send it" : "opens it, with the prompt copied to paste", value: t as ChatTarget | "copy" })),
-        { label: "Copy prompt", description: "paste it in any assistant", value: "copy" as const },
+        { label: "Copy prompt", description: "puts it on the clipboard, to paste in any assistant", value: "copy" as const },
       ],
-      { title: "Valystrum: fix with my assistant", placeHolder: "Which assistant gets the finding and the advice?" },
+      { title: "Valystrum: fix with my assistant", placeHolder: targets.length ? "Which assistant gets the finding and the advice?" : "No chat client here takes the prompt. Copy it to the clipboard?" },
     );
     return pick?.value;
   },
@@ -782,10 +784,15 @@ export class Controller implements vscode.Disposable {
     if (this.api && this.adviceBook && supports(this.api, "advice")) advice = (await this.adviceBook.of(finding.ruleId)).advice;
     const prompt = assistantPrompt({ finding, advice, code: await this.codeFor(f, finding) });
     const targets = chatTargets(await vscode.commands.getCommands(true));
-    const pick = targets.length ? await this.prompts.pickAssistant(targets) : "copy";
+    // Always asked, so nothing goes to the clipboard unasked: with no chat client the one choice is Copy prompt.
+    let pick = await this.prompts.pickAssistant(targets);
     if (!pick) return;
     if (pick !== "copy" && pick.takesText) {
-      try { await vscode.commands.executeCommand(pick.command, { query: prompt, isPartialQuery: true }); return; } catch { /* copied instead, below */ }
+      try { await vscode.commands.executeCommand(pick.command, { query: prompt, isPartialQuery: true }); return; } catch {
+        // The chat did not take it: asked again, with Copy prompt only.
+        pick = await this.prompts.pickAssistant([]);
+        if (pick !== "copy") return;
+      }
     }
     await this.copy(prompt);
     if (pick === "copy") { note(`Valystrum: the prompt is copied. Paste it in your assistant.${targets.length ? "" : " No chat client was found in this editor."}`); return; }

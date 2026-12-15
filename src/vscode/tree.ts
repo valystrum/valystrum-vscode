@@ -5,7 +5,7 @@ import { describeVerdict } from "../core/gate.ts";
 import { isQuiet, plainLabel, since, SEVERITIES, type Finding, type Severity } from "../core/model.ts";
 import { credentialsSentence } from "../core/repo.ts";
 import type { Controller, FolderState } from "./controller.ts";
-import { HELP_CONNECT_CI } from "./controller.ts";
+import { HELP_CONNECT_CI, SCAN_CHANGED_SENDS } from "./controller.ts";
 
 type Node =
   | { t: "folder"; f: FolderState }
@@ -190,7 +190,7 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
     if (!v) return [];
     if (v.kind === "blocked") return v.blocking.map((finding) => ({ t: "finding", f, finding }) as Node);
     if (v.kind === "not_checked" && !v.rule) return [{ t: "info", label: "Refresh findings", description: "read the gate rule again", icon: "refresh", tooltip: v.why, command: { command: "valystrum.refresh", title: "Refresh findings" } }];
-    if (v.kind === "not_checked") return [{ t: "info", label: "Scan changed files", description: "check them as they are now", icon: "play", tooltip: v.why, command: { command: "valystrum.scanChanged", title: "Scan changed files" } }];
+    if (v.kind === "not_checked") return [{ t: "info", label: "Scan changed files", description: "check them as they are now", icon: "play", tooltip: `${v.why}\n\n${SCAN_CHANGED_SENDS}`, command: { command: "valystrum.scanChanged", title: "Scan changed files" } }];
     if (v.kind === "pass") return v.noRules.map((x) => ({ t: "info", label: plainLabel(x.path, 80), description: "no rules for this file", icon: "dash", tooltip: `Not checked: ${x.why ?? "the editor has no rules for it"}. It does not hold back a pass.` }) as Node);
     return [];
   }

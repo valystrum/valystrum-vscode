@@ -742,7 +742,7 @@ test("Fix with my assistant: one prompt with the finding, the advice and the lin
     for (const want of ["Fix only this finding, keep the code's behaviour the same", `(rule ${SQLI})`, "Pass the value as a parameter.", "db.query(\"SELECT * FROM t WHERE n = '\" + name"]) assert.ok(prompt.includes(want), want);
     const chat = (await vscode.commands.getCommands(true)).includes("workbench.action.chat.open");
     if (chat) assert.ok((offered as Array<{ command: string }> | null)?.some((t) => t.command === "workbench.action.chat.open"), "the editor's own chat is offered");
-    else assert.equal(offered, null, "no chat client: copied, with no picker");
+    else assert.deepEqual(offered, [], "no chat client: asked all the same, with Copy prompt only");
     assert.ok(prompt.includes(`Where: src/a.ts, line ${f.line}.`), "the finding's line as it is now");
     // The how-to-fix page's button: the finding that page shows, found again as it is now (the file was checked again since).
     copied = "";
