@@ -1,14 +1,23 @@
 import { strict as assert } from "node:assert";
-import { existsSync, mkdtempSync, readdirSync, writeFileSync, utimesSync } from "node:fs";
+import { existsSync, mkdtempSync, promises, readdirSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { SessionManager, type StoredSession } from "../../src/core/session.ts";
+import { LockUnavailable, SessionManager, type StoredSession } from "../../src/core/session.ts";
 import { FileRefreshLock } from "../../src/signin/lock.ts";
 import { mockHttp, reply } from "./helpers.ts";
 
 const dir = () => mkdtempSync(join(tmpdir(), "valystrum-lock-"));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** The real file system, except that making the lock file fails with `code` the first `times` times. */
+const failing = (code: string, times: number) => {
+  let tries = 0;
+  const writeFile: typeof promises.writeFile = (file, data, options) => {
+    if (String(file).endsWith("refresh.lock") && ++tries <= times) return Promise.reject(Object.assign(new Error(code), { code }));
+    return promises.writeFile(file, data, options);
+  };
+  return { fs: { ...promises, writeFile }, get tries() { return tries; } };
+};
 
 describe("the renewal lock", () => {
   it("lets one window at a time through, two locks on one folder being two windows", async () => {
@@ -64,6 +73,26 @@ describe("the renewal lock", () => {
       assert.equal(most, 1, `round ${round}: two windows held the lock at once`);
       assert.deepEqual(readdirSync(d), [], `round ${round}: nothing is left behind`);
     }
+  });
+  it("a lock file kept busy for a moment (EBUSY) is tried again after a pause, and the work runs once under it", async () => {
+    const d = dir();
+    const f = failing("EBUSY", 3);
+    let runs = 0;
+    const t0 = Date.now();
+    assert.equal(await new FileRefreshLock(d, { fs: f.fs }).run(async () => { runs++; assert.ok(existsSync(join(d, "refresh.lock")), "it ran without the lock"); return "ran"; }), "ran");
+    assert.equal(runs, 1);
+    assert.equal(f.tries, 4);
+    assert.ok(Date.now() - t0 >= 140, "it tried again without a pause");
+    assert.deepEqual(readdirSync(d), []);
+  });
+  it("a lock that cannot be made (EPERM) is tried for a while, then the work does not run without it", async () => {
+    const f = failing("EPERM", Infinity);
+    let ran = false;
+    const t0 = Date.now();
+    await assert.rejects(new FileRefreshLock(dir(), { fs: f.fs }).run(async () => { ran = true; }), LockUnavailable);
+    assert.equal(ran, false, "the work ran without the lock");
+    assert.equal(f.tries, 20);
+    assert.ok(Date.now() - t0 >= 19 * 45, "it tried again without a pause");
   });
   it("two windows (a local one and a remote one) renewing at once send one refresh between them", async () => {
     const d = dir();

@@ -52,7 +52,9 @@ The channel between them is the editor's authentication API:
 The renewal lock (`src/signin/lock.ts`) is a file in the sign-in part's global storage on the person's own machine, so
 every window there shares it, local or remote. A waiter waits until the lock is free or stale (30 seconds without a
 heartbeat); the holder touches the file every 5 seconds while it renews, so a slow renewal is never taken over. When
-the lock cannot be made at all (for example a read-only folder), the renewal runs without it.
+the lock file cannot be made for another reason (a virus scanner keeps it busy, a folder that cannot be written), it is
+tried again after a short pause, for about two seconds; then the renewal is not made (the main extension says
+"offline" and keeps the session), while sign-out and a new sign-in go on without the lock.
 
 The `/api/ide` and OAuth requests are unchanged, so the pinned contract is not touched.
 

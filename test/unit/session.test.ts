@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { parseSession, SessionManager, type StoredSession } from "../../src/core/session.ts";
+import { LockUnavailable, parseSession, SessionManager, type StoredSession } from "../../src/core/session.ts";
 import { IdeApi } from "../../src/core/api.ts";
 import { mockHttp, reply, until } from "./helpers.ts";
 
@@ -177,6 +177,25 @@ describe("the session", () => {
     assert.equal(await t.sm.replace(next, () => false), true);
     assert.equal(t.stored?.id, "s2");
     assert.deepEqual(t.http.calls.map((c) => [c.url, new URLSearchParams(c.body!).get("token")]), [["https://old.test/api/oauth/revoke", "vsir_1"]]);
+  });
+
+  it("without a lock no renewal is made and the session is kept; sign-out and a new sign-in still go on", async () => {
+    let stored: StoredSession | null = session({ accessExpiresAt: 0 });
+    const http = mockHttp(() => rotated(2));
+    const sm = new SessionManager({
+      http, now: () => 0,
+      store: { read: async () => stored, write: async (s) => { stored = s; }, clear: async () => { stored = null; } },
+      lock: { run: () => Promise.reject(new LockUnavailable("busy")) },
+    });
+    assert.deepEqual(await sm.token(), { ok: false, reason: "unreachable" });
+    assert.equal(http.calls.length, 0, "a renewal was sent without the lock");
+    const now = () => stored;
+    assert.equal(now()?.tokens.refreshToken, "vsir_1");
+    await sm.signOut();
+    assert.equal(now(), null);
+    assert.ok(http.calls.some((c) => c.url.endsWith("/api/oauth/revoke")), "sign-out ended the grant on the server");
+    assert.equal(await sm.replace(session({ refreshToken: "vsir_9" }), () => false), true);
+    assert.equal(now()?.tokens.refreshToken, "vsir_9");
   });
 
   it("is signed out when nothing is stored", async () => {

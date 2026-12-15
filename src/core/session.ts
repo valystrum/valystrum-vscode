@@ -54,6 +54,9 @@ export async function endLegacySession(raw: string | undefined, http: Http): Pro
 
 export interface RefreshLock { run<T>(fn: () => Promise<T>): Promise<T> }
 
+/** The lock cannot be made on this machine now (a folder that cannot be written, a file another program keeps busy). */
+export class LockUnavailable extends Error {}
+
 export type TokenAnswer =
   | { ok: true; token: string }
   | { ok: false; reason: "signed_out" }
@@ -103,7 +106,16 @@ export class SessionManager {
         return { ok: true, token: r.value.accessToken } as const;
       }
       return this.failed(r.failure, s);
-    });
+    // A renewal never runs without the lock: when it cannot be made, the renewal cannot be made now and the session is kept.
+    }).catch((e: unknown) => { if (e instanceof LockUnavailable) return { ok: false, reason: "unreachable" } as const; throw e; });
+  }
+
+  /**
+   * Sign-out and a new sign-in go on without a lock that cannot be made: each reads the store before it writes, as a
+   * renewal does after its answer, and no renewal runs without the lock.
+   */
+  private locked<T>(fn: () => Promise<T>): Promise<T> {
+    return this.deps.lock.run(fn).catch((e: unknown) => { if (e instanceof LockUnavailable) return fn(); throw e; });
   }
 
   /**
@@ -112,7 +124,7 @@ export class SessionManager {
    * for another server (the address was changed since) is ended at its own address.
    */
   async signOut(): Promise<void> {
-    await this.deps.lock.run(async () => {
+    await this.locked(async () => {
       const s = await (this.deps.store.readAny?.() ?? this.deps.store.read());
       if (s) await this.revoke(s, s.tokens.refreshToken);
       await this.deps.store.clear();
@@ -125,7 +137,7 @@ export class SessionManager {
    * nothing and ends the grant it was given. Returns whether it was stored.
    */
   async replace(next: StoredSession, cancelled: () => boolean): Promise<boolean> {
-    return this.deps.lock.run(async () => {
+    return this.locked(async () => {
       if (cancelled()) { await this.revoke(next, next.tokens.refreshToken); return false; }
       const old = await (this.deps.store.readAny?.() ?? this.deps.store.read());
       if (old) await this.revoke(old, old.tokens.refreshToken);
