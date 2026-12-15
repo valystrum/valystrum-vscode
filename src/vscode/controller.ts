@@ -741,7 +741,9 @@ export class Controller implements vscode.Disposable {
   async fixWithAssistant(arg?: unknown): Promise<void> {
     if (!this.guard()) return;
     const fromPanel = !!arg && typeof arg === "object" && (arg as { from?: unknown }).from === FROM_PANEL;
-    const hit = fromPanel ? (this.adviceShown && this.findingFrom(this.adviceShown)) : this.findingFrom(arg);
+    // The page's button means the finding the page shows, also after its file was checked again (a new key) or edited.
+    const shown = this.adviceShown && [...this.folders.values()].includes(this.adviceShown.f) ? this.adviceShown : null;
+    const hit = fromPanel ? shown : this.findingFrom(arg);
     if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
     const { f, finding } = hit;
     let advice: IdeAdvice | null = null;
