@@ -162,6 +162,15 @@ describe("the session", () => {
     assert.deepEqual(t.http.calls.map((c) => new URLSearchParams(c.body!).get("token")), ["vsir_new"]);
   });
 
+  it("a cancel while the replaced session is being ended stores neither, and ends the new grant too", async () => {
+    let cancelled = false;
+    const t = make({ ...session(), id: "s1" }, (req) => { if (new URLSearchParams(req.body!).get("token") === "vsir_1") cancelled = true; return reply(200, ""); });
+    const next: StoredSession = { ...session({ accessToken: "vsi_new", refreshToken: "vsir_new" }), id: "s2" };
+    assert.equal(await t.sm.replace(next, () => cancelled), false);
+    assert.equal(t.stored, null, "neither the new session nor the ended old one is kept");
+    assert.deepEqual(t.http.calls.map((c) => new URLSearchParams(c.body!).get("token")), ["vsir_1", "vsir_new"]);
+  });
+
   it("a new sign-in ends the session it replaces, at that session's own server, and is then stored", async () => {
     const t = make({ ...session(), baseUrl: "https://old.test", id: "s1" }, () => reply(200, ""));
     const next: StoredSession = { ...session({ accessToken: "vsi_new", refreshToken: "vsir_new" }), id: "s2" };

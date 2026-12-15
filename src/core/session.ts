@@ -129,6 +129,9 @@ export class SessionManager {
       if (cancelled()) { await this.revoke(next, next.tokens.refreshToken); return false; }
       const old = await (this.deps.store.readAny?.() ?? this.deps.store.read());
       if (old) await this.revoke(old, old.tokens.refreshToken);
+      // Cancel or Sign out while the old session was being ended: the new one is ended too, and the old one (ended on its
+      // server now) is not left stored.
+      if (cancelled()) { await this.revoke(next, next.tokens.refreshToken); if (old) await this.deps.store.clear(); return false; }
       await this.deps.store.write(next);
       return true;
     });
