@@ -45,6 +45,9 @@
   "extensionKind": [
     "workspace"
   ],
+  "extensionDependencies": [
+    "valystrum.valystrum-sign-in"
+  ],
   "activationEvents": [
     "onStartupFinished"
   ],
@@ -293,8 +296,8 @@
     "test:unit": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --test --test-reporter=spec \"test/unit/*.test.ts\"",
     "test:host": "node scripts/test-host.mjs",
     "test": "npm run test:unit && npm run test:host",
-    "package": "npm run build && node -e \"require('fs').mkdirSync('dist-vsix',{recursive:true})\" && vsce package --no-dependencies --out dist-vsix/valystrum.vsix",
-    "package:pre": "npm run build && node -e \"require('fs').mkdirSync('dist-vsix',{recursive:true})\" && vsce package --no-dependencies --pre-release --out dist-vsix/valystrum.vsix",
+    "package": "node scripts/package.mjs",
+    "package:pre": "node scripts/package.mjs --pre-release",
     "verify": "npm run typecheck && npm run lint && npm run test:unit && npm run build && npm run test:host && npm run package"
   },
   "devDependencies": {

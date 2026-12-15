@@ -4,3 +4,6 @@ dist-test/
 dist-vsix/
 .vscode-test/
 *.vsix
+sign-in/dist/
+sign-in/media/
+sign-in/LICENSE

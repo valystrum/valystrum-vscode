@@ -1,0 +1,54 @@
+{
+  "name": "valystrum-sign-in",
+  "displayName": "Valystrum Sign-in",
+  "description": "Keeps your Valystrum sign-in on your own machine, also in a remote window, and gives the Valystrum extension a short-lived access token only. Installed with the Valystrum extension (beta).",
+  "version": "0.1.1",
+  "preview": true,
+  "publisher": "valystrum",
+  "license": "MIT",
+  "private": false,
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0e1015",
+    "theme": "dark"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/valystrum/valystrum-vscode.git"
+  },
+  "bugs": {
+    "url": "https://github.com/valystrum/valystrum-vscode/issues"
+  },
+  "homepage": "https://help.valystrum.io/developers/switch-on-the-editor-extension/",
+  "qna": "marketplace",
+  "categories": [
+    "Other"
+  ],
+  "engines": {
+    "vscode": "^1.101.0"
+  },
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onAuthenticationRequest:valystrum",
+    "onCommand:valystrum.signin.signIn",
+    "onCommand:valystrum.signin.signOut",
+    "onCommand:valystrum.signin.renew"
+  ],
+  "contributes": {
+    "authentication": [
+      {
+        "id": "valystrum",
+        "label": "Valystrum"
+      }
+    ]
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": true
+  }
+}

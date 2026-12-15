@@ -10,6 +10,10 @@ import type { SessionManager, StoredSession, TokenAnswer, TokenSource } from "./
 
 /** The editor's authentication provider id. */
 export const PROVIDER_ID = "valystrum";
+/** The sign-in part, a separate extension of kind "ui" that the main one depends on. */
+export const SIGN_IN_EXTENSION = "valystrum.valystrum-sign-in";
+/** The sign-in part's commands, which the workspace part runs. None answers a token. */
+export const SIGN_IN_COMMANDS = { signIn: "valystrum.signin.signIn", signOut: "valystrum.signin.signOut", renew: "valystrum.signin.renew" } as const;
 
 /** A session as the editor hands it to an extension: the access token, never the refresh token. */
 export interface HandedSession { id: string; accessToken: string; account: { id: string; label: string }; scopes: string[] }
