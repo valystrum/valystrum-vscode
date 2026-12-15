@@ -6,6 +6,7 @@
  * The route is not in the pinned contract yet, so its validator lives here; it moves to contract.ts once the platform
  * ships it. No editor imports.
  */
+import type { ApiResult } from "./api.ts";
 import { plainLabel, type Finding, type Severity } from "./model.ts";
 import { arr, bool, nullable, obj, oneOf, str, type Infer } from "./validate.ts";
 
@@ -42,11 +43,31 @@ export type Verdict =
   | { kind: "not_checked"; rule: GateRule | null; pipelineConnected: boolean; why: string }
   | { kind: "pass"; rule: GateRule; pipelineConnected: boolean; noRules: FileCheck[] };
 
+/** The gate rule the editor holds for a folder, and why the last read of it failed. */
+export interface GateHeld { gate: IdeGate | null; problem: string | null }
+
+/**
+ * The rule after a read (`offered`: the session still lists the gate). A new answer replaces it. A wait on the way (offline,
+ * a timeout, a busy server, a refused token) keeps the last answer for this repository, with the sentence. An answer this
+ * version does not understand, a refusal, or a request the server would not take leaves no rule: "not checked", never the
+ * old rule and its pass. No such repository, or the gate no longer offered, leaves nothing at all.
+ */
+export function gateAfterRead(held: GateHeld, r: ApiResult<IdeGate>, offered: boolean): GateHeld {
+  if (r.ok) return "data" in r ? { gate: r.data, problem: null } : held;
+  const { kind, message, status } = r.failure;
+  if (kind === "cancelled") return held;
+  if (!offered || kind === "unknown_repository" || kind === "feature_unavailable") return { gate: null, problem: null };
+  const transient = kind === "offline" || kind === "timeout" || kind === "rate_limited" || kind === "signed_out" || (kind === "unavailable" && status !== 200);
+  return transient ? { gate: held.gate, problem: `Valystrum's gate rule could not be read just now. ${message}` } : { gate: null, problem: `Valystrum's gate rule could not be used. ${message}` };
+}
+
 export interface GateInput {
   /** The last gate answer read for the repository, or null when none was (the feature is not offered: no verdict at all). */
   answer: IdeGate | null;
   /** Why the gate could not be read, when no answer was read before. */
   readProblem?: string | null;
+  /** The open repository as Valystrum named it in its findings (`fullName`), or null before they were read: the answer must be for it. */
+  repository: string | null;
   /** Why the branch's changed files cannot be read now (the diff, the default branch, the repository). */
   problem: string | null;
   /** The files the branch changed against the default branch, deleted ones left out. */
@@ -61,6 +82,11 @@ export interface GateInput {
 export function gateVerdict(i: GateInput): Verdict | null {
   if (!i.answer) return i.readProblem ? { kind: "not_checked", rule: null, pipelineConnected: false, why: i.readProblem } : null;
   const { gate: rule, pipelineConnected } = i.answer;
+  // A rule is for the repository it was read for: never another's, and not before the open one is known.
+  if (i.answer.repository.fullName.toLowerCase() !== i.repository?.toLowerCase()) {
+    const why = i.repository === null ? "Valystrum has not said which repository this folder is yet" : `the gate rule Valystrum sent is for ${plainLabel(i.answer.repository.fullName, 80)}, not for ${plainLabel(i.repository, 80)}; Refresh findings reads it again`;
+    return { kind: "not_checked", rule: null, pipelineConnected, why };
+  }
   if (!rule) return { kind: "no_gate", pipelineConnected };
   const changed = new Set(i.files.map((f) => f.path));
   if (rule.mode === "report") return { kind: "report", rule, pipelineConnected, count: i.findings.filter((f) => changed.has(f.file) && blocks(f, rule.block)).length };
@@ -108,7 +134,7 @@ export function describeVerdict(v: Verdict, defaultBranch: string | null): { lab
   switch (v.kind) {
     case "no_gate": return { label: "no gate set", detail: "No gate is set for this repository: no pipeline is connected to it and your organisation has no default." };
     case "report": return { label: "report only", detail: `${plural(v.count, "finding", "findings")} in the files you changed${against} ${v.count === 1 ? "is" : "are"} at a severity the pipeline reports.${rule}${noPipeline}` };
-    case "not_checked": return { label: "not checked", detail: `Not checked: ${v.why}${rule}${noPipeline}` };
+    case "not_checked": return { label: "not checked", detail: `Not checked: ${v.why}${/[.!?]$/.test(v.why) ? "" : "."}${rule}${noPipeline}` };
     case "blocked": {
       const n = v.blocking.length, mine = n - v.older;
       const what = v.older === 0 ? `Blocked by ${plural(n, "finding", "findings")} on lines you changed.`

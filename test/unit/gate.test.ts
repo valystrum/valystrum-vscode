@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { IdeApi } from "../../src/core/api.ts";
+import { IdeApi, type ApiResult, type Failure } from "../../src/core/api.ts";
 import { AHEAD_OF_CONTRACT, featuresOf, sessionData } from "../../src/core/contract.ts";
-import { blocks, describeVerdict, gateData, gateVerdict, PASS_LIMIT, ruleSentence, textHash, type FileCheck, type GateInput, type GateRule, type IdeGate } from "../../src/core/gate.ts";
+import { blocks, describeVerdict, gateAfterRead, gateData, gateVerdict, PASS_LIMIT, ruleSentence, textHash, type FileCheck, type GateInput, type GateRule, type IdeGate } from "../../src/core/gate.ts";
 import { SEVERITIES, type Finding, type Severity } from "../../src/core/model.ts";
 import { supports } from "../../src/core/phase2.ts";
 import { ShapeError } from "../../src/core/validate.ts";
@@ -17,7 +17,7 @@ const register = (status: string) => ({ id: "f1", number: 1, status, reason: "",
 const rule = (o: Partial<GateRule> = {}): GateRule => ({ block: ["critical", "high"], source: "organisation", mode: "block", ...o });
 const answer = (gate: GateRule | null, pipelineConnected = true): IdeGate => ({ repository: { id: "r", fullName: "acme/app" }, pipelineConnected, gate });
 const checked = (path: string): FileCheck => ({ path, state: "checked" });
-const input = (o: Partial<GateInput> = {}): GateInput => ({ answer: answer(rule()), problem: null, files: [checked("src/a.ts")], findings: [], isOlder: () => false, ...o });
+const input = (o: Partial<GateInput> = {}): GateInput => ({ answer: answer(rule()), repository: "acme/app", problem: null, files: [checked("src/a.ts")], findings: [], isOlder: () => false, ...o });
 
 /** Every subset of the four severities, the rule's "block" list. */
 const subsets: Severity[][] = Array.from({ length: 16 }, (_, m) => SEVERITIES.filter((_s, i) => m & (1 << i)));
@@ -38,7 +38,45 @@ describe("what blocks, as the pipeline's gate decides", () => {
   });
 });
 
+describe("the rule after a read", () => {
+  const before = { gate: answer(rule()), problem: null };
+  const failed = (kind: Failure["kind"], status?: number): ApiResult<IdeGate> => ({ ok: false, failure: { kind, message: "Why.", ...(status === undefined ? {} : { status }) } });
+  it("is the new answer when one came", () => {
+    const next = answer(rule({ block: ["critical"] }));
+    assert.deepEqual(gateAfterRead(before, { ok: true, data: next }, true), { gate: next, problem: null });
+  });
+  it("keeps the last answer for this repository through a wait on the way, with the sentence", () => {
+    for (const [kind, status] of [["offline"], ["timeout"], ["rate_limited"], ["signed_out"], ["unavailable", 503]] as const) {
+      assert.deepEqual(gateAfterRead(before, failed(kind, status), true), { gate: before.gate, problem: "Valystrum's gate rule could not be read just now. Why." }, kind);
+    }
+    assert.deepEqual(gateAfterRead(before, failed("cancelled"), true), before);
+  });
+  it("drops the rule for an answer this version does not understand, a refusal or a request the server would not take: not checked, never the old pass", () => {
+    for (const [kind, status] of [["unavailable", 200], ["refused", 403], ["invalid", 400], ["update_required", 426], ["door_closed", 404]] as const) {
+      const after = gateAfterRead(before, failed(kind, status), true);
+      assert.deepEqual(after, { gate: null, problem: "Valystrum's gate rule could not be used. Why." }, kind);
+      const v = gateVerdict(input({ answer: after.gate, readProblem: after.problem, files: [checked("src/a.ts")] }));
+      assert.equal(v?.kind, "not_checked", kind);
+    }
+  });
+  it("leaves nothing for no such repository, or once the gate is not offered", () => {
+    assert.deepEqual(gateAfterRead(before, failed("unknown_repository", 404), true), { gate: null, problem: null });
+    assert.deepEqual(gateAfterRead(before, failed("feature_unavailable", 404), true), { gate: null, problem: null });
+    assert.deepEqual(gateAfterRead(before, failed("refused", 403), false), { gate: null, problem: null });
+  });
+});
+
 describe("the verdict", () => {
+  it("is 'not checked' for a rule read for another repository, or before the open one is known; never judged by it", () => {
+    const blocking = [finding({ severity: "critical" })];
+    const other = gateVerdict(input({ repository: "acme/other", findings: blocking }));
+    assert.deepEqual(other && other.kind === "not_checked" && [other.rule, other.why], [null, "the gate rule Valystrum sent is for acme/app, not for acme/other; Refresh findings reads it again"]);
+    assert.equal(gateVerdict(input({ repository: null }))?.kind, "not_checked");
+    assert.equal(gateVerdict(input({ repository: "ACME/App" }))?.kind, "pass", "the same name in another case");
+  });
+  it("ends its reason with a full stop before the rule", () => {
+    assert.match(describeVerdict(gateVerdict(input({ problem: "the editor's git could not read the changes" }))!, "main").detail, /^Not checked: the editor's git could not read the changes\. Blocks on/);
+  });
   it("is nothing at all when the gate is not offered, and 'not checked' when it could not be read the first time", () => {
     assert.equal(gateVerdict(input({ answer: null })), null);
     const v = gateVerdict(input({ answer: null, readProblem: "Valystrum could not answer just now." }));

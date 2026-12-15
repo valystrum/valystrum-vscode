@@ -84,18 +84,20 @@ No new refusal codes: the route answers the door's own, through `ideDoor` and `i
 | Status | Code | When | What the extension does |
 |---|---|---|---|
 | 400 | `contract_required` | No contract header, or a version this server does not serve | As for every read: says the extension or Valystrum needs an update |
-| 400 | `invalid_request` | Not exactly one of `repo` and `remote`, another parameter, a `remote` over 500 characters, with a password or token, or not a git address, a `repo` over 300 characters | No indicator; the extension never sends such a request |
+| 400 | `invalid_request` | Not exactly one of `repo` and `remote`, another parameter, a `remote` over 500 characters, with a password or token, or not a git address, a `repo` over 300 characters | "Not checked", with the server's sentence, and the last rule is dropped. The extension does not send such a request; if a server refuses one all the same, no rule is used |
 | 401 | `invalid_token` | The token is not valid here | Renews the token once and asks again; then signed out, as for every read |
-| 403 | `switched_off`, `not_available`, `suspended`, `network_not_allowed`, `second_factor_required` | The door's guard | The editor's whole state says why, as for every read |
+| 403 | `switched_off`, `not_available`, `suspended`, `network_not_allowed`, `second_factor_required` | The door's guard | The editor's whole state says why, as for every read; the gate says "not checked" and the last rule is dropped |
 | 403 | `not_on_plan` | The plan lacks the Dev pipeline | The feature is off for the session and the indicator is hidden; Refresh findings asks again |
 | 404 | `unknown_repository` (JSON body) | The organisation holds no such repository | No indicator; the side panel already says the repository is unknown |
 | 404 or 405 | none (no body) | The door is switched off, or a Valystrum without this route | The feature is off for the session and the indicator is hidden; Refresh findings asks again |
-| 426 | `update_required` | The extension's version is refused | Says to update the extension, as for every read |
+| 426 | `update_required` | The extension's version is refused | Says to update the extension, as for every read; the gate says "not checked" and the last rule is dropped |
 | 429 | `rate_limited` | A budget below is spent | Keeps the last answer for the repository; with none, "not checked" with the server's sentence |
 | 500 | `internal_error` | An unexpected failure | Same as 429 |
 | 503 | `paused` | The door is paused | Same as 429 |
 
-An answer that is not in the shape above (for example a severity word outside the four) is read as "not understood": the indicator says "not checked" and asks to update the extension. It is never read as "nothing blocks".
+An answer that is not in the shape above (for example a severity word outside the four) is read as "not understood": the indicator says "not checked" and asks to update the extension, and the last rule read is dropped. It is never read as "nothing blocks", and never judged by an older rule.
+
+A rule is for the repository it was read for. The extension compares the answer's `repository.fullName` with the repository the findings read named (case aside): another repository's rule, or a rule read before the open repository is known, gives "not checked", never a verdict. A change of remote or branch drops the rule, and an answer that arrives after the folder's remote changed is not used.
 
 ## Guard, rate limits and caching
 

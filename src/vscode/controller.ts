@@ -9,7 +9,7 @@ import { CryptoInventory } from "../core/crypto-inventory.ts";
 import { checkReason, ExceptionRequests, KIND_LABEL, requestFor, type ExceptionKind } from "../core/exceptions.ts";
 import { explainRefusal, explanationHtml, registerIdOf } from "../core/explain.ts";
 import { versionFix } from "../core/fix-version.ts";
-import { gateVerdict, textHash, type FileCheck, type IdeGate, type Verdict } from "../core/gate.ts";
+import { gateAfterRead, gateVerdict, textHash, type FileCheck, type IdeGate, type Verdict } from "../core/gate.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, resolveFinding, since, type Finding } from "../core/model.ts";
 import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
@@ -356,6 +356,7 @@ export class Controller implements vscode.Disposable {
   /** Another repository or branch in the folder: nothing read or chosen for the one before is used for it. */
   private sourceChanged(f: FolderState): void {
     if (this.adviceShown?.f === f) this.adviceShown = null;
+    f.gate = null; f.gateProblem = null; f.verdict = null; f.checks.clear();
   }
 
   /** Read the folder's git remote and branch, and (when signed in) the repository's findings. */
@@ -382,15 +383,14 @@ export class Controller implements vscode.Disposable {
 
   /** The repository's gate rule, when this Valystrum offers it (the session lists "gate") and knows the repository. */
   private async loadGate(f: FolderState): Promise<void> {
-    if (!this.api || !this.signedIn || !f.git?.source || !supports(this.api, "gate") || f.repo.state.kind === "unknown_repository") { f.gate = null; f.gateProblem = null; return; }
-    const r = await this.api.gate({ remote: f.git.source.remote });
-    if (r.ok && "data" in r) { f.gate = r.data; f.gateProblem = null; }
-    else if (!r.ok && r.failure.kind !== "cancelled") {
-      // Not offered after all (no such route, not on the plan) or no such repository: nothing is shown. Else the last answer stays.
-      if (r.failure.kind === "unknown_repository" || !supports(this.api, "gate")) { f.gate = null; f.gateProblem = null; }
-      else f.gateProblem = `Valystrum's gate rule could not be read just now. ${r.failure.message}`;
-      if (r.failure.kind === "signed_out") void this.onSessionsChanged();
-    }
+    const remote = f.git?.source?.remote;
+    if (!this.api || !this.signedIn || !remote || !supports(this.api, "gate") || f.repo.state.kind === "unknown_repository") { f.gate = null; f.gateProblem = null; return; }
+    const r = await this.api.gate({ remote });
+    // Another remote meanwhile: this answer is not for it, and its own read follows.
+    if (f.git?.source?.remote !== remote) return;
+    const held = gateAfterRead({ gate: f.gate, problem: f.gateProblem }, r, supports(this.api, "gate"));
+    f.gate = held.gate; f.gateProblem = held.problem;
+    if (!r.ok && r.failure.kind === "signed_out") void this.onSessionsChanged();
     this.scheduleRender();
   }
 
@@ -959,7 +959,7 @@ export class Controller implements vscode.Disposable {
     for (const rel of f.checks.keys()) if (!paths.includes(rel)) f.checks.delete(rel);
     const changed = new Set(paths);
     return gateVerdict({
-      answer: f.gate, readProblem: f.gateProblem, problem, files,
+      answer: f.gate, readProblem: f.gateProblem, repository: f.repo.name, problem, files,
       findings: f.repo.all("low", true).filter((x) => changed.has(x.file)),
       isOlder: (x) => !f.changes.isChanged(x),
     });
