@@ -69,6 +69,39 @@ describe("the manifest", () => {
   });
 });
 
+describe("the sign-in part (Valystrum Sign-in)", () => {
+  const part = JSON.parse(read("sign-in/package.json")) as typeof pkg & {
+    version: string; license: string; extensionKind: string[]; engines: { vscode: string }; activationEvents: string[];
+    contributes: { authentication: Array<{ id: string }> };
+  };
+  const main = JSON.parse(read("package.json")) as { version: string; license: string; engines: { vscode: string }; extensionKind: string[]; extensionDependencies: string[] };
+  it("is released with the extension: same version, publisher, licence, repository and editor range", () => {
+    assert.equal(part.version, main.version);
+    assert.equal(part.publisher, pkg.publisher);
+    assert.equal(part.license, main.license);
+    assert.equal(part.repository.url, pkg.repository.url);
+    assert.equal(part.engines.vscode, main.engines.vscode);
+    assert.equal(part.preview, true);
+  });
+  it("runs on the person's own machine, and the main extension, where the workspace is, depends on it", () => {
+    assert.deepEqual(part.extensionKind, ["ui"]);
+    assert.deepEqual(main.extensionKind, ["workspace"]);
+    assert.deepEqual(main.extensionDependencies, [`${part.publisher}.${part.name}`]);
+    assert.equal(`${part.publisher}.${part.name}`, "valystrum.valystrum-sign-in");
+  });
+  it("provides the authentication provider the main extension asks, and starts only when asked", () => {
+    assert.deepEqual(part.contributes.authentication.map((a) => a.id), ["valystrum"]);
+    assert.ok(part.activationEvents.includes("onAuthenticationRequest:valystrum"));
+    assert.ok(part.activationEvents.every((e) => e.startsWith("onAuthenticationRequest:") || e.startsWith("onCommand:valystrum.signin.")));
+  });
+  it("packages only its own bundle, the licence, the icon and the readme", () => {
+    const ignore = read("sign-in/.vscodeignore").split(/\r?\n/).filter(Boolean);
+    assert.equal(ignore[0], "**");
+    assert.deepEqual(ignore.slice(1).sort(), ["!LICENSE", "!README.md", "!dist/extension.js", "!media/icon.png", "!package.json"]);
+    assert.ok(read(".vscodeignore").split(/\r?\n/).every((l) => !l.includes("sign-in")), "the main package leaves the sign-in part out");
+  });
+});
+
 describe("the words", () => {
   it("never use the long dash in anything a person reads", () => {
     const files = [...walk("src"), ...walk("docs"), "README.md", "CHANGELOG.md", "SECURITY.md", "THIRD_PARTY.md", "package.json", "scripts/make-icon.mjs", "scripts/pin-contract.mjs"];

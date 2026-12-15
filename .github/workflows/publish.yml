@@ -1,9 +1,14 @@
-# Packages the extension for a tag and, only when an owner has wired the accounts and approved the run, publishes it.
+# Packages the extension for a tag, attaches both packages to a draft GitHub release, and, only when an owner has wired
+# the accounts and approved the run, publishes them.
 #
-# Until then this workflow builds and packages and stops. Each registry has its own job, and each job runs only when
-# its repository variable says so AND a reviewer approves its environment: the Visual Studio Marketplace when
-# PUBLISH_ENABLED is "true" ("marketplace" environment), Open VSX when OPEN_VSX_ENABLED is "true" too ("open-vsx"
-# environment). Nothing publishes by itself. A job that holds a publishing credential installs only the locked packages,
+# There are two packages: valystrum-sign-in.vsix (Valystrum Sign-in, the part that runs on the person's own machine) and
+# valystrum.vsix (the main extension, which names the sign-in part in extensionDependencies). The sign-in part is
+# published first, so the main extension never reaches a registry before the part it depends on.
+#
+# Until then this workflow builds and packages, attaches both to a draft release and stops. Each registry has its own
+# job, and each job runs only when its repository variable says so AND a reviewer approves its environment: the
+# Visual Studio Marketplace when PUBLISH_ENABLED is "true" ("marketplace" environment), Open VSX when OPEN_VSX_ENABLED
+# is "true" too ("open-vsx" environment). Nothing publishes by itself. A job that holds a publishing credential installs only the locked packages,
 # with their install scripts switched off.
 #
 # To wire it (see docs/publishing.md): create the publisher, the Entra ID app with a federated credential for this
@@ -43,13 +48,43 @@ jobs:
       - name: Package (a pre-release for an odd minor version)
         run: |
           if [ "${{ steps.info.outputs.prerelease }}" = "true" ]; then npm run package:pre; else npm run package; fi
-      - name: List what the package holds
-        run: npx vsce ls --tree --no-dependencies
+      - name: List what the packages hold
+        run: |
+          npx vsce ls --tree --no-dependencies
+          (cd sign-in && node ../node_modules/@vscode/vsce/vsce ls --tree --no-dependencies)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: valystrum-vsix
-          path: dist-vsix/valystrum.vsix
+          path: dist-vsix/*.vsix
           if-no-files-found: error
+
+  # Both packages on a DRAFT release for the tag: an owner reads it and publishes it by hand.
+  github-release:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: valystrum-vsix
+          path: dist-vsix
+      - name: Attach both packages to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.package.outputs.prerelease }}
+        run: |
+          test -f dist-vsix/valystrum.vsix && test -f dist-vsix/valystrum-sign-in.vsix
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist-vsix/valystrum.vsix dist-vsix/valystrum-sign-in.vsix --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            flag=""
+            if [ "$PRERELEASE" = "true" ]; then flag="--prerelease"; fi
+            gh release create "$GITHUB_REF_NAME" dist-vsix/valystrum.vsix dist-vsix/valystrum-sign-in.vsix --draft --verify-tag $flag \
+              --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+              --notes "Install both: valystrum-sign-in.vsix (runs on your own machine) and valystrum.vsix. See CHANGELOG.md."
+          fi
 
   marketplace:
     needs: package
@@ -79,11 +114,13 @@ jobs:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           allow-no-subscriptions: true
+      # The sign-in part first; a version already there is skipped, so a run that stopped halfway can be run again.
       - name: Publish to the Visual Studio Marketplace
         run: |
           flag=""
           if [ "${{ needs.package.outputs.prerelease }}" = "true" ]; then flag="--pre-release"; fi
-          npx vsce publish --packagePath dist-vsix/valystrum.vsix --azure-credential $flag
+          npx vsce publish --packagePath dist-vsix/valystrum-sign-in.vsix --azure-credential --skip-duplicate $flag
+          npx vsce publish --packagePath dist-vsix/valystrum.vsix --azure-credential --skip-duplicate $flag
 
   open-vsx:
     needs: package
@@ -115,4 +152,5 @@ jobs:
         run: |
           flag=""
           if [ "${{ needs.package.outputs.prerelease }}" = "true" ]; then flag="--pre-release"; fi
-          npx --no-install ovsx publish dist-vsix/valystrum.vsix $flag
+          npx --no-install ovsx publish dist-vsix/valystrum-sign-in.vsix --skip-duplicate $flag
+          npx --no-install ovsx publish dist-vsix/valystrum.vsix --skip-duplicate $flag

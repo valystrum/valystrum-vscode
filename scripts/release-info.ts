@@ -13,10 +13,16 @@ export function checkTag(tag: string, version: string): void {
   if (tag !== `v${version}`) throw new Error(`The tag ${tag} does not name the version in package.json (v${version}).`);
 }
 
+/** The sign-in part (sign-in/package.json) is released with the extension, under the same version. */
+export function checkPartVersion(version: string, partVersion: string): void {
+  if (partVersion !== version) throw new Error(`sign-in/package.json says ${partVersion}, package.json says ${version}: both are released together.`);
+}
+
 if (process.argv[1]?.endsWith("release-info.ts")) {
   const version = (JSON.parse(readFileSync("package.json", "utf8")) as { version: string }).version;
   const tag = process.argv[2];
   if (tag) checkTag(tag, version);
+  checkPartVersion(version, (JSON.parse(readFileSync("sign-in/package.json", "utf8")) as { version: string }).version);
   console.log(`version=${version}`);
   console.log(`prerelease=${channelOf(version) === "pre-release"}`);
 }

@@ -31,10 +31,11 @@ jobs:
       - run: npm run lint
       - run: npm run test:unit
       - run: npm run package
+      # Both packages: the main extension and the sign-in part (Valystrum Sign-in).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: valystrum-vsix
-          path: dist-vsix/valystrum.vsix
+          path: dist-vsix/*.vsix
           if-no-files-found: error
           retention-days: 14
 

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { channelOf, checkTag } from "../../scripts/release-info.ts";
+import { channelOf, checkPartVersion, checkTag } from "../../scripts/release-info.ts";
 
 describe("release channel", () => {
   it("an odd minor is a pre-release, an even one a release", () => {
@@ -17,5 +17,9 @@ describe("release channel", () => {
     assert.doesNotThrow(() => checkTag("v0.1.0", "0.1.0"));
     assert.throws(() => checkTag("v0.1.1", "0.1.0"));
     assert.throws(() => checkTag("0.1.0", "0.1.0"));
+  });
+  it("the sign-in part must carry the same version", () => {
+    assert.doesNotThrow(() => checkPartVersion("0.1.2", "0.1.2"));
+    assert.throws(() => checkPartVersion("0.1.2", "0.1.1"));
   });
 });
