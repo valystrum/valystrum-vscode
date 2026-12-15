@@ -2,7 +2,7 @@
 
 This page is the contract for one new read of the editor door, `GET /api/ide/gate`, which the platform does not serve yet. Extension 0.2.0 is built to it and asks for it only when the session lists the feature `gate`, so a Valystrum without it gets none of the new behaviour. The platform builds the route to this page; once it ships, the extension pins the platform's schema as it does for every other read (see "Adding it to the contract" below).
 
-The extension uses the answer for its "Will my PR pass?" indicator: PASS or BLOCKED for the current repository, judged with the same rule as the pipeline connected to the repository (the organisation's default where the pipeline has none of its own), from the findings the extension already holds for the lines changed on the branch. The read answers only the rule. It carries no findings and no code: the extension applies the rule on the developer's machine.
+The extension uses the answer for its "Will my PR pass?" indicator: PASS or BLOCKED for the current repository, judged with the same rule as the pipeline connected to the repository (the organisation's default where the pipeline has none of its own), and the way the pipeline judges: every finding in every file the branch changed against the default branch, from the findings the extension already holds. The read answers only the rule. It carries no findings and no code: the extension applies the rule on the developer's machine.
 
 ## The feature name
 
@@ -12,7 +12,7 @@ The extension asks for the gate only when the list names `gate`. It never probes
 
 ## The request
 
-```
+```http
 GET /api/ide/gate?remote=https%3A%2F%2Fgithub.com%2Facme%2Fweb
 Authorization: Bearer vsi_...
 Valystrum-Ide-Contract: 1
@@ -118,14 +118,14 @@ An answer that is not in the shape above (for example a severity word outside th
 |---|---|
 | The session does not list `gate`, or the session read failed | Nothing |
 | `gate` is `null` | "No gate set" in the side panel and the status bar, and no PASS or BLOCKED |
-| `gate.mode` is `"report"` | "Report only": the number of findings on changed lines at the severities in `gate.block`, and no PASS or BLOCKED |
-| `gate.mode` is `"block"`, a checked file has a blocking finding on a changed line | BLOCKED, with the blocking findings listed |
+| `gate.mode` is `"report"` | "Report only": the number of findings in the changed files at the severities in `gate.block`, and no PASS or BLOCKED |
+| `gate.mode` is `"block"`, a checked changed file has a blocking finding, on any of its lines | BLOCKED, with the blocking findings listed. When some of them are on lines the branch did not change, it says so plainly ("blocked by 2 older findings in files you changed"), and one click shows them |
 | `gate.mode` is `"block"`, a changed file has not been checked since it changed (or is being checked, or is one the editor never sends, such as a secrets file by its name or a file in an excluded folder) | "Not checked", with the files and why, and a click to check the changed files |
-| `gate.mode` is `"block"`, every changed file is checked and none has a blocking finding on a changed line | PASS |
+| `gate.mode` is `"block"`, every changed file is checked and none has a blocking finding | PASS |
 
 With `pipelineConnected` false and a `gate` from the organisation's default, the verdict is shown and the tooltip says that no pipeline is connected to the repository yet, so nothing checks a pull request until one is. The side panel names the rule's source: "the pipeline of this repository" or "your organisation's default".
 
-"Changed" means changed against the repository's default branch (from the findings read: `repository.defaultBranch`), from the merge base of the branch with it, committed or not, as the editor's git extension reads it. A file new to the branch counts as changed on every line. "Checked" means a check of the saved file (scan on save, Scan this file or Scan changed files) answered for the file's text as it is now. A file of a kind the editor has no rules for (for example a Markdown file) is named in the tooltip, but does not make the verdict "not checked": there is nothing for the editor's check to find in it.
+"Changed" means changed against the repository's default branch (from the findings read: `repository.defaultBranch`), from the merge base of the branch with it, committed or not, as the editor's git extension reads it. The verdict reads every finding in a changed file, as the pipeline's code scan reads every changed file to the end; the editor still shows only the findings on changed lines by default, and the others under "older findings". "Checked" means a check of the saved file (scan on save, Scan this file or Scan changed files) answered for the file's text as it is now. A file of a kind the editor has no rules for (for example a Markdown file) is named in the tooltip, but does not make the verdict "not checked": there is nothing for the editor's check to find in it.
 
 ## Adding it to the contract
 
@@ -142,9 +142,7 @@ The extension, after that release: run `node scripts/pin-contract.mjs` against t
 
 The merge gate is one fixed rule today (critical and high block, `blocksGate`), the same for every organisation and repository, and every pipeline blocks. Until there is a setting for a repository's own rule or an organisation's default, the route answers that rule as the organisation's default: `{ "block": ["critical", "high"], "source": "organisation", "mode": "block" }`, and `gate` is never `null`.
 
-## Open points
+## Decided and known limits
 
-These do not change the route above; they are product decisions.
-
-- The pipeline gates whole files: its code scan reads every changed file to the end, so a finding on a line the branch did not change, in a file it did change, blocks too. The extension judges the findings on changed lines (the founder's decision of 2026-12-15), so it can say PASS where the pipeline blocks on an older finding in a changed file. Either the extension judges every finding in the changed files, or the pipeline moves to changed lines.
+- The pipeline gates whole files: its code scan reads every changed file to the end, so a finding on a line the branch did not change, in a file it did change, blocks too. Decided on 2026-12-15: the verdict judges the same way (every finding in every changed file), while the editor shows the findings on changed lines by default. A verdict that is BLOCKED by findings on unchanged lines says so.
 - The pipeline's secret scan reads the diff of every changed file, also of kinds the editor never sends (Markdown, Ruby, shell scripts). The extension cannot see those, and says so in the tooltip.
