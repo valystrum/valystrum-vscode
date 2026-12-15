@@ -28,6 +28,7 @@ pre-release, one with an even minor number as a release.
 - A wait the server asks for (Retry-After) is taken up to 15 minutes: a larger one could make a timer that fires at once and asks again in a loop.
 - One wrong answer about the contract versions the server serves no longer blocks the editor until it is reloaded: Refresh findings asks again.
 - The README says what happens in a remote window: the extension runs on the remote machine and the refresh token reaches it. A version that keeps that token on your own machine is designed in `docs/remote-windows.md`.
+- Sign out, or another sign-in, closes an open explanation or how-to-fix panel and stops the package checks under way.
 - A repository's own settings can no longer send more than you allow: checking on save and package checks are on only when your settings and the workspace's both say so, excluded folders are added together, and the lower minimum severity wins.
 
 ## 0.1.1 (2026-12-15)

@@ -357,6 +357,11 @@ export class Controller implements vscode.Disposable {
     this.packageDiagnostics.clear();
     this.packages?.forget();
     this.adviceBook?.forget();
+    // What the previous sign-in read or asked for: an open explanation or advice, and package checks under way.
+    for (const t of this.packageRetry.values()) clearTimeout(t);
+    for (const a of this.packageChecks.values()) a.abort();
+    this.explainPanel?.panel.dispose(); this.advicePanel?.panel.dispose();
+    this.explainPanel = null; this.advicePanel = null;
     this.problem = null;
   }
 
