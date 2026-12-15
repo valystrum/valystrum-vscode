@@ -232,6 +232,13 @@ describe("a path from the server that is not inside the repository", () => {
     assert.deepEqual(r.c.files(), ["a.ts"]);
     assert.equal(r.c.leftOut, 2, "the same file answered twice is counted once");
   });
+  it("marks no file outside the repository as not checked", async () => {
+    const r = rig(() => okR(data([])));
+    await r.c.setSource({ remote: "https://git.test/a/b", branch: "main" });
+    r.c.markUnread([...bad, "../../other/package.json", "a.ts"]);
+    assert.deepEqual(r.c.unreadPaths(), ["a.ts"]);
+    assert.equal(r.c.isUnread("../../other/package.json"), false);
+  });
   it("counts nothing once another repository is open", async () => {
     let n = 0;
     const r = rig(() => okR(n++ === 0 ? data([site("../x.ts", 1)]) : data()));

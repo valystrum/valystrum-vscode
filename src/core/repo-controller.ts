@@ -226,7 +226,8 @@ export class RepoController {
     this.d.onChange();
   }
 
-  markUnread(paths: string[]): void { for (const p of paths) this.unreadFiles.add(p); this.d.onChange(); }
+  /** Files the engine could not read to the end; a path from the server that is not inside the repository is left out. */
+  markUnread(paths: string[]): void { for (const p of paths) if (isRepositoryPath(p)) this.unreadFiles.add(p); this.d.onChange(); }
 
   /** The file was edited (not saved): lines move with the edit, and an edited line is marked as a guess. */
   applyEdit(path: string, e: Edit): void {
