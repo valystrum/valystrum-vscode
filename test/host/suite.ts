@@ -14,7 +14,7 @@ const MARKER = "CONTENT_MARKER_7f3a";
 
 type Found = { key: string; ruleId: string; title: string; file: string; line: number; register: { id: string } | null };
 type TestApi = {
-  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void>; offers(f: "bom" | "exceptionRequests" | "explain" | "aiInventory" | "cryptoInventory" | "advice" | "gate"): boolean };
+  controller: { signedIn: boolean; phase(): { phase: string; text: string; tooltip: string }; scanDocument(d: vscode.TextDocument): Promise<void>; refreshAll(force: boolean): Promise<void>; offers(f: "bom" | "exceptionRequests" | "explain" | "aiInventory" | "cryptoInventory" | "advice" | "gate" | "feedback"): boolean };
   setOpenExternal(fn: (uri: vscode.Uri) => Thenable<boolean>): void;
   setCopy(fn: (text: string) => Thenable<void>): void;
   setPrompts(p: Partial<{
@@ -23,6 +23,8 @@ type TestApi = {
     notAProblemReason(validate: (v: string) => string | undefined): Thenable<string | undefined>;
     offerAskToClose(): Thenable<boolean>;
     pickAssistant(targets: Array<{ label: string; command: string; takesText: boolean }>): Thenable<{ label: string; command: string; takesText: boolean } | "copy" | undefined>;
+    pickFeedbackReason(): Thenable<"not_a_problem" | "advice_wrong" | "advice_unclear" | "other" | undefined>;
+    feedbackNote(validate: (v: string) => string | undefined, value?: string): Thenable<string | undefined>;
   }>): void;
   explanation(): string | null;
   recommendation(): string | null;
@@ -1001,6 +1003,83 @@ test("Fix with my assistant: one prompt with the finding, the advice and the lin
     await vscode.commands.executeCommand("workbench.action.files.revert");
   }
 });
+
+const thumbsDown = (arg: unknown) => vscode.commands.executeCommand<string | undefined>("valystrum.thumbsDown", arg);
+const feedbackSent = async () => (await calls("/api/ide/feedback")).map((l) => l.body);
+const THANKS = "Valystrum: thank you. Sent: the rule, the reason and your words, never code or a file name.";
+const NOT_OFFERED = "Valystrum: This Valystrum does not offer this to the editor yet. Ask an owner to update Valystrum.";
+async function withFeedback(fn: () => Promise<void>): Promise<void> {
+  await control("config", { features: [...ALL_FEATURES, "feedback"] });
+  try {
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("feedback offered", () => api.controller.offers("feedback"));
+    await fn();
+  } finally {
+    api.setPrompts({});
+    await control("config", { features: ALL_FEATURES });
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("feedback off", () => !api.controller.offers("feedback"));
+  }
+}
+
+test("thumbs-down sends the rule, the reason and the note, nothing else", () => withFeedback(async () => {
+  let note: string | undefined = "The query is parameterised two lines up.";
+  api.setPrompts({
+    pickFeedbackReason: async () => "advice_wrong",
+    feedbackNote: async (validate) => { assert.ok(validate("x".repeat(281)), "more than 280 characters is refused"); assert.equal(validate("x".repeat(280)), undefined); return note; },
+  });
+  const before = (await log()).length;
+  assert.equal(await thumbsDown({ finding: sqliOfA() }), THANKS);
+  const posts = (await log()).slice(before).filter((l) => l.method === "POST");
+  assert.deepEqual(posts.map((l) => [l.path, l.body]), [["/api/ide/feedback", { rule: SQLI, reason: "advice_wrong", note: "The query is parameterised two lines up." }]], "the rule, the reason and the note, no code or file");
+  // An empty note is no note; Escape on the note sends nothing.
+  note = "";
+  await thumbsDown({ finding: sqliOfA() });
+  assert.deepEqual((await feedbackSent()).at(-1), { rule: SQLI, reason: "advice_wrong" });
+  const sent = (await feedbackSent()).length;
+  note = undefined;
+  assert.equal(await thumbsDown({ finding: sqliOfA() }), undefined);
+  assert.equal((await feedbackSent()).length, sent, "nothing is sent when the note is cancelled");
+}));
+
+test("a note refused as a secret is offered again with its text", () => withFeedback(async () => {
+  const offered: Array<string | undefined> = [];
+  // The stub refuses any note with AKIA in it, as the platform refuses a note that holds a key.
+  const secret = "the key AKIA-not-a-real-one is a test key";
+  api.setPrompts({ pickFeedbackReason: async () => "not_a_problem", feedbackNote: async (_v, value) => { offered.push(value); return offered.length === 1 ? secret : "It is a test key."; } });
+  const sent = (await feedbackSent()).length;
+  assert.equal(await thumbsDown({ finding: sqliOfA() }), THANKS);
+  assert.deepEqual(offered, [undefined, secret], "the same text, to take the secret out");
+  assert.deepEqual((await feedbackSent()).slice(sent), [{ rule: SQLI, reason: "not_a_problem", note: secret }, { rule: SQLI, reason: "not_a_problem", note: "It is a test key." }], "the reason is kept");
+}));
+
+test("thumbs-down is hidden when the session does not list feedback", async () => {
+  assert.equal(api.controller.offers("feedback"), false);
+  const pkg = vscode.extensions.getExtension("valystrum.valystrum")!.packageJSON as { contributes: { menus: Record<string, Array<{ command: string; when?: string }>> } };
+  const menus = Object.values(pkg.contributes.menus).flat().filter((m) => m.command === "valystrum.thumbsDown");
+  assert.ok(menus.length >= 2 && menus.every((m) => m.when?.includes("valystrum.feedbackAvailable")), JSON.stringify(menus));
+  let asked = 0;
+  api.setPrompts({ pickFeedbackReason: async () => { asked++; return "other"; } });
+  const sent = (await feedbackSent()).length;
+  try {
+    assert.equal(await thumbsDown({ finding: sqliOfA() }), NOT_OFFERED);
+    assert.equal(asked, 0, "nothing is asked");
+    assert.equal((await feedbackSent()).length, sent, "nothing is sent");
+    await vscode.commands.executeCommand("valystrum.howToFix", { finding: sqliOfA() });
+    assert.ok(!api.recommendation()!.includes("thumbsDown"), "the How to fix panel has no link for it");
+  } finally {
+    api.setPrompts({});
+  }
+});
+
+test("thumbs-down: the How to fix panel offers it", () => withFeedback(async () => {
+  await vscode.commands.executeCommand("valystrum.howToFix", { finding: sqliOfA() });
+  const panel = (command: string) => `href="command:${command}?${encodeURIComponent(JSON.stringify([{ from: "panel" }]))}"`;
+  assert.deepEqual(api.recommendation()!.match(/href="command:[^"]*"/g), [panel("valystrum.fixWithAssistant"), panel("valystrum.thumbsDown")]);
+  api.setPrompts({ pickFeedbackReason: async () => "advice_unclear", feedbackNote: async () => "" });
+  assert.equal(await thumbsDown({ from: "panel" }), THANKS);
+  assert.deepEqual((await feedbackSent()).at(-1), { rule: SQLI, reason: "advice_unclear" }, "the rule of the finding the panel shows");
+}));
 
 test("a remote with a password or token in its address is never sent, and the folder says what to fix", async () => {
   const cfg = join(FIXTURE, ".git", "config");

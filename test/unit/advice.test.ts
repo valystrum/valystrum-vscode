@@ -81,6 +81,14 @@ describe("the how-to-fix page", () => {
     assert.deepEqual(html.match(/href="[^"]*"/g), [`href="${href}"`]);
     assert.ok(html.includes(">Fix with my assistant</a>"));
   });
+  it("has the thumbs-down link only when given, after the assistant button", () => {
+    const assistant = "command:valystrum.fixWithAssistant?x";
+    const feedback = "command:valystrum.thumbsDown?%5B%7B%22from%22%3A%22panel%22%7D%5D";
+    const html = adviceHtml(finding, advice, { note: null, link: null, assistant, feedback });
+    assert.deepEqual(html.match(/href="[^"]*"/g), [`href="${assistant}"`, `href="${feedback}"`]);
+    assert.ok(html.includes(">This finding or its advice is wrong</a>"));
+    assert.ok(!adviceHtml(finding, advice, { note: null, link: null, assistant }).includes("thumbsDown"));
+  });
   it("without advice shows what the finding has", () => {
     const html = adviceHtml(finding, null, { note: "none", link: null });
     assert.ok(html.includes("<pre>M</pre>") && html.includes("<pre>F</pre>") && html.includes("none"));

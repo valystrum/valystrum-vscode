@@ -149,6 +149,12 @@
         "title": "Check the fix",
         "category": "Valystrum",
         "icon": "$(check)"
+      },
+      {
+        "command": "valystrum.thumbsDown",
+        "title": "This finding or its advice is wrong",
+        "category": "Valystrum",
+        "icon": "$(thumbsdown)"
       }
     ],
     "viewsContainers": {
@@ -214,6 +220,10 @@
           "when": "valystrum.signedIn"
         },
         {
+          "command": "valystrum.thumbsDown",
+          "when": "valystrum.signedIn && valystrum.feedbackAvailable"
+        },
+        {
           "command": "valystrum.openFinding",
           "when": "false"
         },
@@ -272,6 +282,11 @@
           "command": "valystrum.checkFix",
           "when": "view == valystrum.findings && viewItem =~ /^finding/",
           "group": "valystrum@5"
+        },
+        {
+          "command": "valystrum.thumbsDown",
+          "when": "view == valystrum.findings && viewItem =~ /^finding/ && valystrum.feedbackAvailable",
+          "group": "valystrum@6"
         }
       ]
     },

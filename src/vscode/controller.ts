@@ -3,8 +3,9 @@ import { AdviceBook, adviceHtml } from "../core/advice.ts";
 import { assistantPrompt, chatTargets, promptCode, type ChatTarget, type CodeWindow } from "../core/assistant.ts";
 import { IdeApi, type Failure } from "../core/api.ts";
 import { readSnapshot, type Snapshot } from "../core/cache.ts";
-import { IDE_BETA, LIMITS, type IdeAdvice, type IdeControls, type IdeGate, type IdeSession } from "../core/contract.ts";
+import { FEEDBACK_REASONS, IDE_BETA, LIMITS, type FeedbackReason, type IdeAdvice, type IdeControls, type IdeGate, type IdeSession } from "../core/contract.ts";
 import { controlLine, controlsOf } from "../core/controls.ts";
+import { checkNote, FEEDBACK_LABEL } from "../core/feedback.ts";
 import { AiInventory } from "../core/ai-inventory.ts";
 import { CryptoInventory } from "../core/crypto-inventory.ts";
 import { checkReason, ExceptionRequests, KIND_LABEL, requestFor, type ExceptionKind } from "../core/exceptions.ts";
@@ -50,9 +51,12 @@ export const SCAN_CHANGED_SENDS = `A click sends up to ${MAX_CHANGED_FILES} chan
 const SKIP_WHY: Record<Skip, string> = { secret_name: "it is a secrets file by its name", bad_path: "its path is not inside the repository", excluded_folder: "it is in an excluded folder", not_scannable: "Valystrum has no rules for this kind of file", too_large: `it is over ${LIMITS.fileBytes.toLocaleString("en-GB")} bytes`, binary: "it is not a text file", generated: "it is generated", empty: "it is empty" };
 /** The argument the how-to-fix page's button passes: the finding the page shows. */
 const FROM_PANEL = "panel";
-/** The how-to-fix page's button: the one command that page may run. */
+/** The how-to-fix page's button and its thumbs-down link: the only commands that page may run. */
 const ASSISTANT_COMMAND = "valystrum.fixWithAssistant";
 const ASSISTANT_HREF = `command:${ASSISTANT_COMMAND}?${encodeURIComponent(JSON.stringify([{ from: FROM_PANEL }]))}`;
+const FEEDBACK_COMMAND = "valystrum.thumbsDown";
+const FEEDBACK_HREF = `command:${FEEDBACK_COMMAND}?${encodeURIComponent(JSON.stringify([{ from: FROM_PANEL }]))}`;
+const NOT_OFFERED = "This Valystrum does not offer this to the editor yet. Ask an owner to update Valystrum.";
 /** A branch that changed more files than this is not judged: reading them all on every change would slow the editor. */
 const GATE_MAX_FILES = 300;
 /** A calm note in the status bar, for what follows a person's own click. */
@@ -113,6 +117,10 @@ export interface Prompts {
   offerAskToClose(): Thenable<boolean>;
   /** Which chat client gets the prompt, or "copy". */
   pickAssistant(targets: ChatTarget[]): Thenable<ChatTarget | "copy" | undefined>;
+  /** Why a finding or its advice is wrong, for the thumbs-down. */
+  pickFeedbackReason(): Thenable<FeedbackReason | undefined>;
+  /** The thumbs-down's optional note; empty is no note. */
+  feedbackNote(validate: (v: string) => string | undefined, value?: string): Thenable<string | undefined>;
 }
 
 const defaultPrompts: Prompts = {
@@ -159,6 +167,17 @@ const defaultPrompts: Prompts = {
     );
     return pick?.value;
   },
+  async pickFeedbackReason() {
+    const pick = await vscode.window.showQuickPick(FEEDBACK_REASONS.map((value) => ({ label: FEEDBACK_LABEL[value], value })), { title: "Valystrum: this finding or its advice is wrong", placeHolder: "What is wrong?", ignoreFocusOut: true });
+    return pick?.value;
+  },
+  feedbackNote: (validate, value) => vscode.window.showInputBox({
+    title: "Valystrum: a short note (optional)",
+    prompt: `At most ${LIMITS.feedbackNoteChars} characters. Never paste code, a file's name or a secret.`,
+    value,
+    ignoreFocusOut: true,
+    validateInput: validate,
+  }),
 };
 
 export class Controller implements vscode.Disposable {
@@ -655,7 +674,7 @@ export class Controller implements vscode.Disposable {
 
   /** Why a finding cannot be asked about or explained from here, or null. */
   private whyNot(feature: Phase2Feature, finding: Finding): string | null {
-    if (!this.api || !supports(this.api, feature)) return "This Valystrum does not offer this to the editor yet. Ask an owner to update Valystrum.";
+    if (!this.api || !supports(this.api, feature)) return NOT_OFFERED;
     const id = registerIdOf(finding);
     return id.ok ? null : id.message;
   }
@@ -737,7 +756,47 @@ export class Controller implements vscode.Disposable {
     if (turn !== this.adviceTurn || !this.signedIn) return;
     const link = safeLink(finding.register?.url, this.settings.baseUrl)?.toString() ?? null;
     this.adviceShown = { f, finding };
-    this.advicePanel = showPage(this.advicePanel, { viewType: "valystrum.advice", title: "Valystrum: how to fix", commands: [ASSISTANT_COMMAND] }, adviceHtml(finding, advice, { note, link, assistant: ASSISTANT_HREF }));
+    const feedback = this.offers("feedback");
+    this.advicePanel = showPage(
+      this.advicePanel,
+      { viewType: "valystrum.advice", title: "Valystrum: how to fix", commands: feedback ? [ASSISTANT_COMMAND, FEEDBACK_COMMAND] : [ASSISTANT_COMMAND] },
+      adviceHtml(finding, advice, { note, link, assistant: ASSISTANT_HREF, ...(feedback ? { feedback: FEEDBACK_HREF } : {}) }),
+    );
+  }
+
+  /** The finding the How to fix page shows, found again as it is now: its file may have been checked again or edited since. */
+  private shownFinding(): { f: FolderState; finding: Finding } | null {
+    const shown = this.adviceShown && [...this.folders.values()].includes(this.adviceShown.f) ? this.adviceShown : null;
+    return shown && { f: shown.f, finding: resolveFinding(shown.f.repo.forFile(shown.finding.file, "low", true), shown.finding) ?? shown.finding };
+  }
+
+  /**
+   * Thumbs-down: a reason and an optional short note that a finding or its advice is wrong, sent with the finding's rule
+   * only: never code, a file's name or a line. Returns what it says.
+   */
+  async thumbsDown(arg?: unknown): Promise<string | undefined> {
+    if (!this.guard()) return;
+    const fromPanel = !!arg && typeof arg === "object" && (arg as { from?: unknown }).from === FROM_PANEL;
+    const hit = fromPanel ? this.shownFinding() : this.findingFrom(arg);
+    if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
+    const api = this.api;
+    if (!api || !supports(api, "feedback")) { const said = `Valystrum: ${NOT_OFFERED}`; void info(said); return said; }
+    const rule = hit.finding.ruleId;
+    const reason = await this.prompts.pickFeedbackReason();
+    if (!reason) return;
+    let text: string | undefined;
+    for (;;) {
+      // A note refused as a secret is offered again with its text, to take the secret out; the reason is kept.
+      text = await this.prompts.feedbackNote(checkNote, text);
+      if (text === undefined) return;
+      const words = text.trim();
+      const r = await api.feedback({ rule, reason, ...(words ? { note: words } : {}) });
+      this.updatePhase2();
+      if (r.ok) { const said = "Valystrum: thank you. Sent: the rule, the reason and your words, never code or a file name."; note(said); return said; }
+      if (r.failure.kind === "signed_out") void this.onSessionsChanged();
+      void warn(`Valystrum: ${r.failure.message}`);
+      if (r.failure.code !== "secret_in_note") return;
+    }
   }
 
   /**
@@ -803,8 +862,7 @@ export class Controller implements vscode.Disposable {
     const fromPanel = !!arg && typeof arg === "object" && (arg as { from?: unknown }).from === FROM_PANEL;
     // The page's button means the finding the page shows, as it is now: its file may have been checked again (a new key)
     // or edited (a new line) since the page opened. Found again by rule and file at the nearest line, else as the page has it.
-    const shown = this.adviceShown && [...this.folders.values()].includes(this.adviceShown.f) ? this.adviceShown : null;
-    const hit = fromPanel ? shown && { f: shown.f, finding: resolveFinding(shown.f.repo.forFile(shown.finding.file, "low", true), shown.finding) ?? shown.finding } : this.findingFrom(arg);
+    const hit = fromPanel ? this.shownFinding() : this.findingFrom(arg);
     if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
     const { f, finding } = hit;
     let advice: IdeAdvice | null = null;
@@ -1236,6 +1294,7 @@ export class Controller implements vscode.Disposable {
     set("valystrum.bomAvailable", on("bom"));
     set("valystrum.exceptionsAvailable", on("exceptionRequests"));
     set("valystrum.explainAvailable", on("explain"));
+    set("valystrum.feedbackAvailable", on("feedback"));
   }
 
   /** What a view needs to know: is this feature offered here. */

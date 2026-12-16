@@ -1,9 +1,10 @@
 /**
  * How to fix a finding: what the finding itself says, with Valystrum's own advice for its rule where the session offers it
  * (`GET /api/ide/advice`, ADR-0227; only the rule id is sent). Everything shown is escaped text on a page that runs no
- * script (core/explain.ts: page). It runs one command, its own Fix with my assistant button, with arguments the extension
- * writes (`assistant`): the panel allows that command and no other. The other link is the finding's page, already checked
- * by the caller to be on the server the person signed in to.
+ * script (core/explain.ts: page). It runs the extension's own commands only, with arguments the extension writes: its Fix
+ * with my assistant button (`assistant`) and, where the session offers feedback, its thumbs-down link (`feedback`); the
+ * panel allows those commands and no other. The other link is the finding's page, already checked by the caller to be on
+ * the server the person signed in to.
  */
 import type { ApiResult, Failure } from "./api.ts";
 import type { IdeAdvice } from "./contract.ts";
@@ -38,7 +39,7 @@ const example = (heading: string, code: string): string => (code.trim() ? `<h3>$
 /** The scanner's hint for a rule with no fix of its own (the platform's GENERIC_SAST_HINT): it says nothing about how. */
 const GENERIC_HINT = "Review the flagged expression against the rule guidance";
 
-export function adviceHtml(f: Finding, advice: IdeAdvice | null, o: { note: string | null; link: string | null; assistant?: string }): string {
+export function adviceHtml(f: Finding, advice: IdeAdvice | null, o: { note: string | null; link: string | null; assistant?: string; feedback?: string }): string {
   return page("How to fix", [
     `<h2>${escapeHtml(f.title || f.ruleId)}</h2>`,
     `<p class="where">${escapeHtml(`${f.file}:${f.line}, ${f.severity} severity, ${describeProvenance(f.provenance)}`)}</p>`,
@@ -50,6 +51,7 @@ export function adviceHtml(f: Finding, advice: IdeAdvice | null, o: { note: stri
     example("Good example", advice?.good ?? ""),
     `<p class="meta">${escapeHtml([f.cwe, `Rule ${f.ruleId}`].filter(Boolean).join(". "))}</p>`,
     o.assistant ? `<p><a href="${escapeHtml(o.assistant)}">Fix with my assistant</a></p>` : "",
+    o.feedback ? `<p><a href="${escapeHtml(o.feedback)}">This finding or its advice is wrong</a></p>` : "",
     o.link ? `<p><a href="${escapeHtml(o.link)}">Open in Valystrum</a></p>` : "",
   ].filter(Boolean).join("\n"));
 }
