@@ -43,8 +43,9 @@ export function toDiagnostic(f: Finding, baseUrl: string | null, doc?: vscode.Te
 const MD = /[\\`*_{}[\]()#+\-.!|<>~&]/g;
 export const escapeMd = (s: string) => s.replace(MD, (c) => `\\${c}`).replace(/\r?\n/g, " ");
 
-export function hoverFor(f: Finding, ctx: Context | null, baseUrl: string | null): vscode.MarkdownString {
-  const h = hoverModel(f, ctx);
+/** `control`: the Control line from the organisation's table (null for none); undefined shows the repository's list. */
+export function hoverFor(f: Finding, ctx: Context | null, baseUrl: string | null, control?: string | null): vscode.MarkdownString {
+  const h = hoverModel(f, ctx, undefined, control);
   const md = new vscode.MarkdownString(undefined, false);
   md.isTrusted = false;
   md.supportHtml = false;

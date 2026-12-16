@@ -820,6 +820,65 @@ test("the side panel and the gate line say the asset is internet-facing and busi
   await waitFor("the verdict gone with the feature", () => api.folders()[0]!.verdict === null);
 }));
 
+const ISO = "ISO/IEC 27001 certification";
+/** The organisation's controls table, in its matching order; `coding` is what it holds for the coding row. */
+const controlsTable = (coding: unknown[]) => [
+  { category: "workflow", kinds: [], rulePrefixes: ["SAST-zizmor-"], cwes: [], controls: [{ code: "A.8.25", title: "Secure development life cycle", framework: ISO }] },
+  { category: "secret", kinds: ["secret"], rulePrefixes: [], cwes: ["CWE-798"], controls: [{ code: "A.5.17", title: "Authentication information", framework: ISO }] },
+  { category: "dependency", kinds: ["package"], rulePrefixes: [], cwes: [], controls: [{ code: "A.8.8", title: "Management of technical vulnerabilities", framework: ISO }] },
+  { category: "cryptography", kinds: [], rulePrefixes: [], cwes: ["CWE-327", "CWE-328"], controls: [{ code: "A.8.24", title: "Use of cryptography", framework: ISO }] },
+  { category: "coding", kinds: ["sast"], rulePrefixes: [], cwes: [], controls: coding },
+];
+/** The hover's text at a finding's line, with the Markdown escapes taken out. */
+const hoverAt = async (rel: string, line: number) => ((await vscode.commands.executeCommand("vscode.executeHoverProvider", file(rel), new vscode.Position(line - 1, 2))) as vscode.Hover[])
+  .flatMap((h) => h.contents.map((c) => (typeof c === "string" ? c : c.value))).join("\n").replace(/\\(.)/g, "$1");
+const sqliOfA = () => api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === SQLI && x.file === "src/a.ts")!;
+async function withControls(coding: unknown[], fn: () => Promise<void>): Promise<void> {
+  await control("config", { features: [...ALL_FEATURES, "controls"], controls: controlsTable(coding) });
+  try {
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await fn();
+  } finally {
+    await control("config", { features: ALL_FEATURES, controls: [] });
+    await vscode.commands.executeCommand("valystrum.refresh");
+  }
+}
+
+test("a finding's hover names its control from the table", () => withControls([{ code: "A.8.28", title: "Secure coding", framework: ISO }], async () => {
+  const line = `Control: A.8.28 Secure coding (${ISO})`;
+  const text = await waitFor("the table's control in the hover", async () => { const t = await hoverAt("src/a.ts", sqliOfA().line); return t.includes(line) ? t : undefined; });
+  assert.ok(!text.includes("Control: A.8.28 (ISO 27001)"), "in place of the repository's list");
+  const read = (await calls("/api/ide/controls")).at(-1)!;
+  assert.deepEqual([read.method, read.query, read.body], ["GET", {}, undefined], "nothing is sent but the token");
+  const group = top().find((n) => n.t === "group" && n.severity === "high")!;
+  const node = api.panel().getChildren(group).find((n) => n.finding?.ruleId === SQLI && n.finding.file === "src/a.ts")!;
+  assert.ok(String(itemOf(node).tooltip).endsWith(`\n${line}`), String(itemOf(node).tooltip));
+  // A package is the dependency row's.
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file("package.json")));
+  const lodash = await waitFor("the lodash underline with its control", () => diags("package.json", "Valystrum packages").find((x) => x.message.includes("lodash") && x.message.includes("Control:")));
+  assert.ok(lodash.message.endsWith(`Control: A.8.8 Management of technical vulnerabilities (${ISO})`), lodash.message);
+  await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+}));
+
+test("without the organisation's control the hover shows the repository's list", () => withControls([], async () => {
+  await waitFor("the repository's list in the hover", async () => (await hoverAt("src/a.ts", sqliOfA().line)).includes("Control: A.8.28 Secure coding (ISO 27001)"));
+}));
+
+test("with an older Valystrum the hover is as in 0.2.0", async () => {
+  await control("config", { features: ALL_FEATURES, controls: controlsTable([{ code: "A.8.28", title: "Secure coding", framework: ISO }]) });
+  try {
+    await vscode.commands.executeCommand("valystrum.refresh");
+    const before = (await calls("/api/ide/controls")).length;
+    const text = await hoverAt("src/a.ts", sqliOfA().line);
+    assert.ok(text.includes("Control: A.8.28 (ISO 27001)"), text);
+    assert.ok(!text.includes("Secure coding"), text);
+    await vscode.commands.executeCommand("valystrum.refresh");
+    assert.equal((await calls("/api/ide/controls")).length, before, "the table is not asked for");
+  } finally {
+    await control("config", { controls: [] });
+  }
+});
+
 test("Not a problem here: a comment above the line in the file's own form, with the reason; asking to close as well only on a yes", async () => {
   const d = await waitFor("a finding on src/a.ts", () => diags("src/a.ts")[0]);
   const titles = ((await vscode.commands.executeCommand("vscode.executeCodeActionProvider", file("src/a.ts"), d.range)) as vscode.CodeAction[]).map((a) => a.title);

@@ -3,7 +3,8 @@ import { AdviceBook, adviceHtml } from "../core/advice.ts";
 import { assistantPrompt, chatTargets, promptCode, type ChatTarget, type CodeWindow } from "../core/assistant.ts";
 import { IdeApi, type Failure } from "../core/api.ts";
 import { readSnapshot, type Snapshot } from "../core/cache.ts";
-import { IDE_BETA, LIMITS, type IdeAdvice, type IdeGate, type IdeSession } from "../core/contract.ts";
+import { IDE_BETA, LIMITS, type IdeAdvice, type IdeControls, type IdeGate, type IdeSession } from "../core/contract.ts";
+import { controlLine, controlsOf } from "../core/controls.ts";
 import { AiInventory } from "../core/ai-inventory.ts";
 import { CryptoInventory } from "../core/crypto-inventory.ts";
 import { checkReason, ExceptionRequests, KIND_LABEL, requestFor, type ExceptionKind } from "../core/exceptions.ts";
@@ -11,7 +12,7 @@ import { explainRefusal, explanationHtml, registerIdOf } from "../core/explain.t
 import { versionFix } from "../core/fix-version.ts";
 import { fileCheck, gateAfterRead, gateVerdict, NOTHING_TO_CHECK, textHash, type FileCheck, type Verdict } from "../core/gate.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
-import { isQuiet, noticeText, plainLabel, resolveFinding, since, type Finding } from "../core/model.ts";
+import { isQuiet, noticeText, plainLabel, resolveFinding, since, type Context, type Finding } from "../core/model.ts";
 import { PackageChecker, isMalicious, licenceNote, packageShown, worstSeverity } from "../core/package-checker.ts";
 import { isManifest, linesNotRead, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
 import { inExcludedFolder, inNestedRepository, isSecretFileName, packagesMayGo, savedText, skipReason, type Skip } from "../core/paths.ts";
@@ -170,6 +171,8 @@ export class Controller implements vscode.Disposable {
   private sessionId: string | null = null;
   /** The organisation the token belongs to (GET /api/ide/session), once read. */
   organisation: IdeSession["organisation"] | null = null;
+  /** The organisation's controls table (GET /api/ide/controls), when the session lists it and it was read. */
+  controls: IdeControls | null = null;
   prompts: Prompts = defaultPrompts;
   /** A sentence about why the editor is not working (shown in the panel and the status bar), when it is not. */
   problem: Failure | null = null;
@@ -256,6 +259,7 @@ export class Controller implements vscode.Disposable {
     this.packages = null;
     this.adviceBook = null;
     this.organisation = null;
+    this.controls = null;
     if (!base) return;
     this.api = new IdeApi({ baseUrl: base, http: this.http, session: tokenSource(base, signInPart), clientVersion: String(this.context.extension.packageJSON.version ?? "0.0.0") });
     this.packages = new PackageChecker(this.api);
@@ -411,6 +415,27 @@ export class Controller implements vscode.Disposable {
       if (!supports(api, "gate")) { f.gate = null; f.gateProblem = null; }
     }
     this.changed();
+    await this.loadControls();
+  }
+
+  /** The organisation's controls table, when the session lists it. A failed read keeps the last table. */
+  private async loadControls(): Promise<void> {
+    const api = this.api;
+    if (!api || !this.signedIn || !supports(api, "controls")) { this.controls = null; return; }
+    const r = await api.controls();
+    // Another server or a sign-out meanwhile: this answer is not for it.
+    if (this.api !== api || !this.signedIn) return;
+    if (!r.ok && r.failure.kind === "signed_out") void this.onSessionsChanged();
+    if (!r.ok || !("data" in r)) return;
+    this.controls = r.data;
+    this.changed();
+    // A package's underline names its control too.
+    for (const e of vscode.window.visibleTextEditors) void this.checkPackagesOf(e.document);
+  }
+
+  /** A finding's Control line from the organisation's table (null for none), or undefined without a table: the repository's list. */
+  controlOf(x: { kind: "sast" | "iac" | "secret" | "package"; ruleId: string; cwe: string | null }, ctx: Context | null): string | null | undefined {
+    return this.controls ? controlLine(controlsOf(this.controls, x), ctx?.controls ?? []) : undefined;
   }
 
   /** The person's own requests for the folder's repository, when this Valystrum has them. */
@@ -458,6 +483,7 @@ export class Controller implements vscode.Disposable {
 
   private clearAll(): void {
     this.organisation = null;
+    this.controls = null;
     this.api?.forgetSession();
     for (const f of this.folders.values()) { f.scan.clear(); f.repo.reset(); f.requests.reset(); f.inventory.reset(); f.crypto.reset(); f.gate = null; f.gateProblem = null; f.verdict = null; }
     this.dropSnapshots();
@@ -1060,7 +1086,8 @@ export class Controller implements vscode.Disposable {
       return r.contains(pos);
     });
     if (list.length === 0) return null;
-    return new vscode.Hover(list.map((x) => hoverFor(x, hit.f.repo.context, this.settings.baseUrl)));
+    const ctx = hit.f.repo.context;
+    return new vscode.Hover(list.map((x) => hoverFor(x, ctx, this.settings.baseUrl, this.controlOf(x, ctx))));
   }
 
   // ── Packages ───────────────────────────────────────────────────────────────
@@ -1100,8 +1127,10 @@ export class Controller implements vscode.Disposable {
       if (bad && !packageShown(bad.advisories, onlyChanged, at.f.changes.isChanged({ file: at.rel, line: r.line + 1, endLine: null }))) hidden++;
       else if (bad) {
         const message = packageMessage(r.name, r.version, bad.advisories);
+        const text = r.declared ? `${message}. ${r.version} is what package-lock.json installs for ${r.declared}; after a change here, run npm install.` : message;
+        const control = this.controlOf({ kind: "package", ruleId: bad.advisories[0]!.id, cwe: null }, at.f.repo.context);
         // A malicious package is an error whatever its advisory's severity says.
-        const d = new vscode.Diagnostic(range, r.declared ? `${message}. ${r.version} is what package-lock.json installs for ${r.declared}; after a change here, run npm install.` : message, diagnosticSeverity(bad.advisories.some(isMalicious) ? "critical" : worstSeverity(bad.advisories)));
+        const d = new vscode.Diagnostic(range, control ? `${text}${text.endsWith(".") ? "" : "."} ${control}` : text, diagnosticSeverity(bad.advisories.some(isMalicious) ? "critical" : worstSeverity(bad.advisories)));
         d.source = "Valystrum packages";
         d.code = bad.advisories[0]!.id;
         diags.push(d);

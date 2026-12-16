@@ -94,7 +94,8 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
         const i = new vscode.TreeItem(f.title || f.ruleId);
         const due = deadlineNote(f);
         i.description = `${f.file}:${f.line}${due ? ` · ${due}` : ""}`;
-        i.tooltip = `${f.title}\n${f.file}:${f.line}`;
+        const control = this.c.controlOf(f, n.f.repo.context);
+        i.tooltip = `${f.title}\n${f.file}:${f.line}${control ? `\n${control}` : ""}`;
         i.iconPath = new vscode.ThemeIcon(f.kind === "secret" ? "key" : "shield");
         // Opens the finding's line, with how to fix it beside it.
         i.command = { command: "valystrum.howToFix", title: "Open", arguments: [n] };
