@@ -268,6 +268,32 @@ export function describeStatus(r: Register): string {
   return `${word}${until}${r.reason ? `: ${r.reason}` : ""}`;
 }
 
+// ── Order, exposure and deadline ─────────────────────────────────────────────
+
+export interface Urgency { severity: Severity; kev: boolean; deadline: string | null }
+
+/** A code finding carries no known exploited mark: only package advisories do. */
+export const urgencyOf = (f: Finding): Urgency => ({ severity: f.severity, kev: false, deadline: f.register?.deadline ?? null });
+
+/** Severity first, then known exploited, then the earlier deadline; no deadline last. */
+export function byUrgency(a: Urgency, b: Urgency): number {
+  const due = (d: string | null) => (d ? Date.parse(d) || Infinity : Infinity);
+  const x = due(a.deadline), y = due(b.deadline);
+  return compareSeverity(a.severity, b.severity) || Number(b.kev) - Number(a.kev) || (x === y ? 0 : x < y ? -1 : 1);
+}
+
+/** "internet-facing", "business critical" (businessImpact "critical"), both joined by " and ", or null. */
+export function exposureOf(asset: Context["asset"] | null | undefined): string | null {
+  const words = [asset?.internetFacing ? "internet-facing" : "", asset?.businessImpact === "critical" ? "business critical" : ""].filter(Boolean);
+  return words.length ? words.join(" and ") : null;
+}
+
+/** "overdue" when the register says so, else describeDeadline's words; null when quiet or without a register row. */
+export function deadlineNote(f: Finding, now = Date.now()): string | null {
+  if (!f.register || isQuiet(f)) return null;
+  return f.register.overdue ? "overdue" : describeDeadline(f.register.deadline, now);
+}
+
 export interface HoverModel {
   title: string;
   severity: Severity;
@@ -281,7 +307,8 @@ export interface HoverModel {
   linkLabel: string;
 }
 
-export function hoverModel(f: Finding, ctx: Context | null, now = Date.now()): HoverModel {
+/** `control`, when given (not undefined), is the Control line in place of the repository's list; null for none. */
+export function hoverModel(f: Finding, ctx: Context | null, now = Date.now(), control?: string | null): HoverModel {
   const lines: string[] = [];
   if (ctx?.asset) {
     lines.push(`Asset: ${ctx.asset.name}`);
@@ -289,7 +316,8 @@ export function hoverModel(f: Finding, ctx: Context | null, now = Date.now()): H
     if (ctx.asset.attackPaths > 0) lines.push(`On ${plural(ctx.asset.attackPaths, "attack path", "attack paths")}${ctx.asset.topAttackPath ? ` (most likely: ${ctx.asset.topAttackPath.name})` : ""}`);
     lines.push(`Business impact: ${ctx.asset.businessImpact}`);
   }
-  if (ctx?.controls.length) lines.push(`Control: ${ctx.controls.map((c) => c.framework ? `${c.code} (${c.framework})` : c.code).join(", ")}`);
+  if (control !== undefined) { if (control) lines.push(control); }
+  else if (ctx?.controls.length) lines.push(`Control: ${ctx.controls.map((c) => c.framework ? `${c.code} (${c.framework})` : c.code).join(", ")}`);
   if (f.register) {
     const due = describeDeadline(f.register.deadline, now);
     if (due && !isQuiet(f)) lines.push(due.charAt(0).toUpperCase() + due.slice(1));

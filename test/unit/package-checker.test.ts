@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import type { ApiResult } from "../../src/core/api.ts";
 import type { IdePackages } from "../../src/core/contract.ts";
-import { PackageChecker, describeAdvisory, licenceNote, worstSeverity } from "../../src/core/package-checker.ts";
+import { PackageChecker, describeAdvisory, isMalicious, licenceNote, packageHeadline, packageShown, worstSeverity } from "../../src/core/package-checker.ts";
 import { readPackages } from "../../src/core/packages.ts";
 
 const adv = (over = {}) => ({ id: "CVE-2021-23337", severity: "high", fixedVersion: "4.17.21", summary: "x", kev: false, epss: 0.123, ...over });
@@ -82,5 +82,23 @@ describe("how a package finding reads", () => {
     assert.equal(licenceNote(known, ref("lodash", "4.17.20")), "Licence GPL-3.0: high risk under your organisation's licence policy");
     assert.equal(licenceNote(known, ref("ok", "1.0.0")), null);
     assert.equal(licenceNote(known, ref("lodash", "9.9.9")), null);
+  });
+});
+
+describe("malicious and known exploited packages", () => {
+  const mal = (id: string) => adv({ id });
+  it("packageShown hides a vulnerable package on an unchanged line with changed lines only, never a malicious one", () => {
+    assert.equal(packageShown([mal("GHSA-1")], true, false), false);
+    assert.equal(packageShown([mal("MAL-2026-1")], true, false), true);
+    assert.equal(packageShown([mal("GHSA-1"), mal("MAL-2026-1")], true, false), true);
+    assert.equal(packageShown([mal("GHSA-1")], true, true), true);
+    assert.equal(packageShown([mal("GHSA-1")], false, false), true);
+  });
+  it("packageHeadline says malicious, known exploited (CISA KEV), or vulnerable", () => {
+    assert.equal(isMalicious(mal("MAL-2026-1")), true);
+    assert.equal(isMalicious(mal("CVE-2026-1")), false);
+    assert.equal(packageHeadline("lodash", "4.17.20", [adv({ kev: true }), mal("MAL-2026-1")]), "lodash 4.17.20 is malicious: remove it");
+    assert.equal(packageHeadline("lodash", "4.17.20", [adv(), adv({ kev: true })]), "lodash 4.17.20 is vulnerable and known exploited (CISA KEV)");
+    assert.equal(packageHeadline("lodash", "4.17.20", [adv({ kev: null })]), "lodash 4.17.20 is vulnerable");
   });
 });

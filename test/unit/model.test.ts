@@ -2,8 +2,8 @@ import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import type { IdeFindings, IdePreviewFinding } from "../../src/core/contract.ts";
 import {
-  atLeast, ciFindings, describeDeadline, describeProvenance, describeStatus, END_OF_LINE, hoverModel, isQuiet, levelOf, lineSpan, normaliseSeverity, noticeText, placeOf, plainLabel, utf16Offset, previewFindings, resolveFinding, scannedLine, shiftFinding, since,
-  type Finding,
+  atLeast, byUrgency, ciFindings, deadlineNote, describeDeadline, exposureOf, urgencyOf, describeProvenance, describeStatus, END_OF_LINE, hoverModel, isQuiet, levelOf, lineSpan, normaliseSeverity, noticeText, placeOf, plainLabel, utf16Offset, previewFindings, resolveFinding, scannedLine, shiftFinding, since,
+  type Finding, type Severity, type Urgency,
 } from "../../src/core/model.ts";
 import { readSnapshot, redactForStorage, toSnapshot } from "../../src/core/cache.ts";
 
@@ -224,6 +224,45 @@ describe("the hover", () => {
     assert.equal(since(n - 5 * 60_000, n), "5 minutes ago");
     assert.equal(since(n - 3 * 3_600_000, n), "3 hours ago");
     assert.equal(since(n - 4 * 86_400_000, n), "4 days ago");
+  });
+});
+
+describe("order, exposure and deadline", () => {
+  const now = Date.parse("2026-12-14T00:00:00Z");
+  const f = ciFindings(data())[0]!;
+  const held = (over: Partial<ReturnType<typeof row>>) => ({ ...f, register: { ...f.register!, ...over } });
+
+  it("byUrgency: severity, then known exploited, then the earlier deadline, no deadline last", () => {
+    const u = (severity: Severity, kev: boolean, deadline: string | null): Urgency => ({ severity, kev, deadline });
+    const list = [u("high", false, null), u("high", false, "2026-12-20"), u("critical", false, null), u("high", true, null), u("high", false, "2026-12-18")];
+    assert.deepEqual(list.toSorted(byUrgency), [list[2], list[3], list[4], list[1], list[0]]);
+    assert.equal(byUrgency(list[0]!, list[0]!), 0);
+    assert.deepEqual(urgencyOf(f), { severity: "high", kev: false, deadline: "2026-12-17T00:00:00Z" });
+    assert.deepEqual(urgencyOf({ ...f, register: null }), { severity: "high", kev: false, deadline: null });
+  });
+  it("exposureOf: internet-facing, business critical, both, or nothing", () => {
+    const a = { id: "a", name: "Shop", internetFacing: true, businessImpact: "critical", attackPaths: 0, topAttackPath: null };
+    assert.equal(exposureOf(a), "internet-facing and business critical");
+    assert.equal(exposureOf({ ...a, businessImpact: "high" }), "internet-facing");
+    assert.equal(exposureOf({ ...a, internetFacing: false }), "business critical");
+    assert.equal(exposureOf({ ...a, internetFacing: false, businessImpact: "high" }), null);
+    assert.equal(exposureOf(null), null);
+    assert.equal(exposureOf(undefined), null);
+  });
+  it("deadlineNote: overdue; due in 3 days; nothing for an accepted risk or without a register row", () => {
+    assert.equal(deadlineNote(held({ overdue: true }), now), "overdue");
+    assert.equal(deadlineNote(f, now), "due in 3 days");
+    assert.equal(deadlineNote(held({ status: "accepted_risk", overdue: true }), now), null);
+    assert.equal(deadlineNote({ ...f, suppressed: true }, now), null);
+    assert.equal(deadlineNote({ ...f, register: null }, now), null);
+    assert.equal(deadlineNote(held({ deadline: null as unknown as string }), now), null);
+  });
+  it("hoverModel: a given control line replaces the repository's list, undefined keeps it", () => {
+    const ctx = { asset: null, controls: data().controls };
+    const controls = (c?: string | null) => hoverModel(f, ctx, now, c).context.filter((l) => l.startsWith("Control"));
+    assert.deepEqual(controls(), ["Control: A.8.28 (ISO 27001)"]);
+    assert.deepEqual(controls("Control: A.8.24 Use of cryptography (ISO 27001)"), ["Control: A.8.24 Use of cryptography (ISO 27001)"]);
+    assert.deepEqual(controls(null), []);
   });
 });
 

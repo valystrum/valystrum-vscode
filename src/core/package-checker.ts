@@ -89,8 +89,22 @@ export function describeAdvisory(a: Advisory): string {
   return parts.join(", ");
 }
 
+/** A package published to do harm: OSV's malware reports are the ids that start MAL-. */
+export const isMalicious = (a: Pick<Advisory, "id">): boolean => a.id.startsWith("MAL-");
+
+/** With changed lines only, a vulnerable package shows on a changed line only; a malicious one always. */
+export function packageShown(advisories: readonly Advisory[], onlyChanged: boolean, lineChanged: boolean): boolean {
+  return !onlyChanged || lineChanged || advisories.some(isMalicious);
+}
+
+/** The first words about a package: malicious, known exploited or vulnerable. */
+export function packageHeadline(name: string, version: string, advisories: readonly Advisory[]): string {
+  if (advisories.some(isMalicious)) return `${name} ${version} is malicious: remove it`;
+  return `${name} ${version} is vulnerable${advisories.some((a) => a.kev === true) ? " and known exploited (CISA KEV)" : ""}`;
+}
+
 /** The highest severity among a package's advisories, for the underline's colour. */
-export function worstSeverity(advisories: readonly Advisory[]): "critical" | "high" | "medium" | "low" {
+export function worstSeverity(advisories: ReadonlyArray<{ severity: string }>): "critical" | "high" | "medium" | "low" {
   const order = ["critical", "high", "medium", "low"] as const;
   for (const s of order) if (advisories.some((a) => a.severity.trim().toLowerCase() === s)) return s;
   return "low";
