@@ -3,6 +3,16 @@
 Versions follow [SemVer](https://semver.org). A version with an odd minor number (0.1.x, 0.3.x) is published as a
 pre-release, one with an even minor number as a release.
 
+## 0.4.0 (2026-12-16)
+
+Needs Valystrum platform v0.62.0 for the control labels and thumbs-down; with an older Valystrum they stay hidden. Check the fix and the agent tool work with any version that checks saved files.
+
+- Order, deadline and exposure: findings are ordered by severity, then known exploited, then deadline, and vulnerable packages by severity, then known exploited. A finding's deadline, or that it is overdue, shows in the side panel and on its line. The side panel and the pass or blocked line say when the repository's asset is internet-facing or business critical; that changes no severity and not the gate. With Show only changed lines on, a vulnerable package is underlined only on a line your branch changed, and a note on the manifest says how many are not; a malicious package is always underlined, as an error, and its underline says it is malicious and to remove it. A known exploited package's underline says so first.
+- Each finding names its control from your organisation's controls table (for example A.8.28 Secure coding), in the hover, in the side panel's tooltip and on a package's underline. Where the table has no control for it, the repository's list is shown, as before.
+- Check the fix (a quick fix, the side panel and the command palette): the finding's file as it is in the editor now, saved or not, is checked once, and the extension says whether the same rule still fires there, on which lines, or that it no longer does. A busy Valystrum, a file it could not read to the end, or a secret on the line that may hide the finding is "not checked", never "gone". It closes nothing in Valystrum: the finding closes when CI scans the branch.
+- Thumbs-down, "This finding or its advice is wrong" (the side panel, the command palette and the How to fix panel): a reason (not a real problem, the advice is wrong, the advice is unclear, other) and an optional note of at most 280 characters, sent with the finding's rule only, never code or a file name. A note that looks like it holds a secret is refused, and offered again with its text to take the secret out.
+- Agent tool `valystrum_check_changes` (`#valystrumCheck` in chat): an AI agent in the editor, such as GitHub Copilot, can ask Valystrum to check up to 5 files of the workspace by their paths, as saving them would: the saved text, and never a file a save would not send (a secrets file by its name, a file git ignores, one outside the workspace). It answers each file's findings and whether the pull request would pass, is blocked, or is not checked. One check runs at a time, at most 6 in 10 minutes, and a busy Valystrum answers "not checked", never pass. It is off in a workspace you have not trusted.
+
 ## 0.2.0 (2026-12-16)
 
 - Findings are shown by default only on the lines your branch changed against the default branch, committed or not, and everywhere in a new file; the status bar counts those. The setting `valystrum.showOnlyChangedLines` shows every finding; it is read from your user settings only, so a repository's settings cannot change it.
