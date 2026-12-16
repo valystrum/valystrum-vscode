@@ -34,7 +34,13 @@ type TestApi = {
   mcpEnabled(): boolean;
   stateDump(): string;
   folders(): Array<{ verdict: { kind: string; blocking?: Found[]; older?: number; why?: string } | null; repo: { state: { kind: string }; name: string | null; all(min: string, quiet: boolean): Found[] }; requests: { requests: Array<{ id: string; state: string; findingId: string; decisions: unknown[] }> }; inventory: { loaded: boolean; truncated: boolean; items: Array<{ kind: string; name: string }> }; crypto: { items: unknown[]; loaded: boolean } }>;
+  /** The side panel's tree, as the editor asks it. */
+  panel(): { getChildren(n?: Node): Node[]; getTreeItem(n: Node): vscode.TreeItem };
+  /** The status bar's "Will my PR pass?" item. */
+  gateItem(): { text: string; tooltip: string | vscode.MarkdownString | undefined };
 };
+/** A node of the side panel, as the tree hands it out. */
+type Node = { t: string; severity?: string; label?: string; finding?: Found };
 let api: TestApi;
 /** The sign-in part's test hooks: it runs in the same (local) extension host here. */
 type SignInApi = {
@@ -279,6 +285,11 @@ test("vulnerable packages are underlined on their line, from names and versions 
   for (const want of ["fixed in 4.17.21", "KNOWN EXPLOITED (KEV)", "EPSS 12.3%", "CVE-2021-23337"]) assert.ok(d.message.includes(want), want);
   const req = (await calls("/api/ide/packages/check"))[0]!;
   assert.deepEqual(req.body, { packages: [{ ecosystem: "npm", name: "lodash", version: "4.17.20" }] });
+});
+
+test("a known exploited package's underline says so", async () => {
+  const d = await waitFor("the lodash underline", () => diags("package.json", "Valystrum packages").find((x) => x.message.includes("lodash")));
+  assert.match(d.message, /^lodash 4\.17\.20 is vulnerable and known exploited \(CISA KEV\)\. CVE-2021-23337/);
 });
 
 test("a file git ignores is not sent when it is saved", async () => {
@@ -707,6 +718,107 @@ test("with the gate: only findings on changed lines are shown, and the verdict j
   await vscode.commands.executeCommand("valystrum.refresh");
   await waitFor("the verdict gone with the feature", () => !api.controller.offers("gate") && api.folders()[0]!.verdict === null);
 });
+
+test("with changed lines only, a vulnerable package on an unchanged line is not marked and a malicious one is, labelled malicious", async () => {
+  const cfg = () => vscode.workspace.getConfiguration("valystrum");
+  const adv = (id: string, severity: string) => ({ id, severity, fixedVersion: "", summary: "x", kev: null, epss: null });
+  await control("config", { packages: { vulnerable: [
+    { ecosystem: "PyPI", name: "evil-pkg", version: "1.0.0", advisories: [adv("MAL-2026-1", "critical")] },
+    { ecosystem: "PyPI", name: "old-pkg", version: "2.0.0", advisories: [adv("GHSA-aaaa-bbbb-cccc", "high")] },
+  ], unanswered: [] } });
+  const marks = () => diags("shop/requirements.txt", "Valystrum packages");
+  try {
+    await cfg().update("showOnlyChangedLines", true, vscode.ConfigurationTarget.Global);
+    // shop/requirements.txt is committed and unchanged on this branch.
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file("shop/requirements.txt")));
+    const d = await waitFor("the malicious package marked", () => (marks().some((x) => x.message.includes("evil-pkg")) ? marks() : undefined)).catch(async (e) => {
+      throw new Error(`${e.message}; package calls ${JSON.stringify((await calls("/api/ide/packages/check")).slice(-3))}; diagnostics ${JSON.stringify(vscode.languages.getDiagnostics(file("shop/requirements.txt")).map((x) => [x.source, x.message]))}`);
+    });
+    assert.match(d.find((x) => x.message.includes("evil-pkg"))!.message, /^evil-pkg 1\.0\.0 is malicious: remove it\. MAL-2026-1/);
+    assert.ok(!d.some((x) => x.message.includes("old-pkg")), JSON.stringify(d.map((x) => x.message)));
+    assert.ok(d.some((x) => x.message === "One vulnerable package on a line your branch did not change is not marked. The setting Show only changed lines shows them all."), JSON.stringify(d.map((x) => x.message)));
+    await cfg().update("showOnlyChangedLines", false, vscode.ConfigurationTarget.Global);
+    await waitFor("every package marked again", () => marks().some((x) => x.message.includes("old-pkg")) && !marks().some((x) => /not marked/.test(x.message)));
+  } finally {
+    await cfg().update("showOnlyChangedLines", false, vscode.ConfigurationTarget.Global);
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+  }
+});
+
+const W1_FILE = "src/w1.ts";
+/** The last CI scan with findings of one severity and their deadlines, packages of one severity, and an exposed asset. */
+const w1Findings = () => {
+  const row = (id: string, deadline: string | null, overdue = false) => ({ id, number: 7, status: "open", reason: "", reviewAt: null, deadline, overdue, url: `__BASE__/next/findings/${id}` });
+  const high = (title: string, line: number, finding: unknown) => ({ kind: "sast", ruleId: `SAST-w1-${line}`, title, message: "m", severity: "high", file: W1_FILE, line, endLine: null, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding });
+  const pkg = (name: string, severity: string, kev: boolean) => ({ name, version: "1.0.0", ecosystem: "npm", licence: { id: "MIT", risk: "low" }, advisories: [{ cve: `CVE-${name}`, severity, fixedVersion: "", kev, epss: null }] });
+  return {
+    repository: { id: "r1", provider: "github", fullName: "acme/web", defaultBranch: "main" },
+    scan: { id: "s1", branch: "main", commitSha: process.env["VALYSTRUM_FIXTURE_COMMIT"]!, scannedAt: "2026-12-10T10:00:00.000Z", passed: false, url: "http://stub/scan" },
+    otherBranch: false,
+    asset: { id: "a1", name: "web-prod", internetFacing: true, businessImpact: "critical", attackPaths: 0, topAttackPath: null },
+    controls: [],
+    findings: [high("Later", 1, row("w1", "2030-01-10T00:00:00.000Z")), high("No deadline", 2, null), high("Overdue", 3, row("w2", "2026-01-01T00:00:00.000Z", true)), high("Sooner", 4, row("w3", "2030-01-02T00:00:00.000Z"))],
+    secrets: [],
+    packages: [pkg("p-high", "high", false), pkg("p-kev", "high", true), pkg("p-critical", "critical", false)],
+    more: { findings: 0, secrets: 0, packages: 0 },
+  };
+};
+const w1Read = () => api.folders()[0]!.repo.all("low", true).some((x) => x.file === W1_FILE);
+async function withW1Findings(fn: () => Promise<void>): Promise<void> {
+  await control("config", { findings: w1Findings() });
+  try {
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("the findings of src/w1.ts", w1Read);
+    await fn();
+  } finally {
+    await control("config", { findings: null });
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("the sample findings again", () => !w1Read());
+  }
+}
+const top = () => api.panel().getChildren();
+const itemOf = (n: Node) => api.panel().getTreeItem(n);
+
+test("findings in a severity group are ordered known exploited, then by deadline", () => withW1Findings(async () => {
+  const group = await waitFor("the high group", () => top().find((n) => n.t === "group" && n.severity === "high"));
+  const titles = api.panel().getChildren(group).map((n) => n.finding!).filter((f) => f.file === W1_FILE).map((f) => f.title);
+  assert.deepEqual(titles, ["Overdue", "Sooner", "Later", "No deadline"]);
+  const packages = top().find((n) => n.t === "packages")!;
+  assert.deepEqual(api.panel().getChildren(packages).map((n) => n.label), ["p-critical 1.0.0", "p-kev 1.0.0", "p-high 1.0.0"], "critical first, then the known exploited high one");
+}));
+
+test("a finding's deadline or overdue is in the side panel and on its line", () => withW1Findings(async () => {
+  const group = await waitFor("the high group", () => top().find((n) => n.t === "group" && n.severity === "high"));
+  const described = api.panel().getChildren(group).filter((n) => n.finding!.file === W1_FILE).map((n) => String(itemOf(n).description));
+  assert.ok(described.includes(`${W1_FILE}:3 · overdue`), JSON.stringify(described));
+  assert.ok(described.some((d) => /^src\/w1\.ts:4 · due in \d+ days$/.test(d)), JSON.stringify(described));
+  assert.ok(described.includes(`${W1_FILE}:2`), "no deadline, no note");
+  const lines = await waitFor("the diagnostics of src/w1.ts", () => (diags(W1_FILE).length === 4 ? diags(W1_FILE) : undefined));
+  assert.match(lines.find((d) => d.range.start.line === 2)!.message, /; overdue\)$/);
+  assert.match(lines.find((d) => d.range.start.line === 3)!.message, /; due in \d+ days\)$/);
+}));
+
+test("the side panel and the gate line say the asset is internet-facing and business critical", () => withW1Findings(async () => {
+  const exposure = await waitFor("the exposure row", () => top().find((n) => n.t === "info" && n.label === "Exposure"));
+  assert.equal(itemOf(exposure).description, "internet-facing and business critical: web-prod");
+  await control("config", { features: [...ALL_FEATURES, "gate"], scanFindings: { "src/a.ts": [{ kind: "sast", ruleId: SQLI, title: "t", message: "", severity: "high", line: 4, endLine: 4, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null }] } });
+  try {
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("BLOCKED", async () => {
+      await vscode.commands.executeCommand("valystrum.scanChanged");
+      await new Promise((r) => setTimeout(r, 700));
+      return api.folders()[0]!.verdict?.kind === "blocked";
+    }, 20000);
+    const gate = top().find((n) => n.t === "gate")!;
+    assert.match(String(itemOf(gate).description), /blocking · the asset is internet-facing and business critical$/);
+    await waitFor("the status bar's gate", () => api.gateItem().text.includes("blocked"));
+    assert.match(String(api.gateItem().tooltip), / The repository's asset is internet-facing and business critical\.$/);
+  } finally {
+    await control("config", { features: ALL_FEATURES });
+  }
+  await vscode.commands.executeCommand("valystrum.refresh");
+  await waitFor("the verdict gone with the feature", () => api.folders()[0]!.verdict === null);
+}));
 
 test("Not a problem here: a comment above the line in the file's own form, with the reason; asking to close as well only on a yes", async () => {
   const d = await waitFor("a finding on src/a.ts", () => diags("src/a.ts")[0]);

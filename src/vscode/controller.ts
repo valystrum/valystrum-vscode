@@ -12,7 +12,7 @@ import { versionFix } from "../core/fix-version.ts";
 import { fileCheck, gateAfterRead, gateVerdict, NOTHING_TO_CHECK, textHash, type FileCheck, type Verdict } from "../core/gate.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, resolveFinding, since, type Finding } from "../core/model.ts";
-import { PackageChecker, licenceNote, worstSeverity } from "../core/package-checker.ts";
+import { PackageChecker, isMalicious, licenceNote, packageShown, worstSeverity } from "../core/package-checker.ts";
 import { isManifest, linesNotRead, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
 import { inExcludedFolder, inNestedRepository, isSecretFileName, packagesMayGo, savedText, skipReason, type Skip } from "../core/paths.ts";
 import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
@@ -1070,7 +1070,7 @@ export class Controller implements vscode.Disposable {
     const key = doc.uri.toString();
     const at = this.folderOf(doc.uri);
     const where = at && { rel: at.rel, repository: at.f.git !== null, credentials: at.f.git?.remoteProblem === "credentials", nested: await inNestedRepository(at.rel, this.hasGit(at.f)) };
-    if (!this.signedIn || !this.settings.checkPackages || !vscode.workspace.isTrusted || !packagesMayGo(where, this.settings.excludedFolders)) { this.packageDiagnostics.delete(doc.uri); return; }
+    if (!at || !this.signedIn || !this.settings.checkPackages || !vscode.workspace.isTrusted || !packagesMayGo(where, this.settings.excludedFolders)) { this.packageDiagnostics.delete(doc.uri); return; }
     this.packageChecks.get(key)?.abort();
     clearTimeout(this.packageRetry.get(key));
     const ac = new AbortController();
@@ -1078,6 +1078,13 @@ export class Controller implements vscode.Disposable {
     const text = doc.getText();
     const refs = await this.refsOf(doc.uri, text);
     const unread = linesNotRead(text);
+    // With changed lines only, a vulnerable package is marked on a line the branch changed; a malicious one everywhere.
+    const git = at.f.git;
+    const onlyChanged = this.settings.showOnlyChangedLines && git !== null;
+    if (onlyChanged) {
+      await at.f.changes.update(git.root, git.remoteName, at.f.repo.data?.repository.defaultBranch ?? null);
+      await at.f.changes.read(git.root, at.rel, false, `v${doc.version}`, () => Promise.resolve(text));
+    }
     // Reading the lock file takes a moment: a newer check or a new server address may have come in between.
     if (ac.signal.aborted || !this.packages) return;
     if (refs.length === 0 && unread === 0) { this.packageDiagnostics.delete(doc.uri); return; }
@@ -1086,12 +1093,15 @@ export class Controller implements vscode.Disposable {
     const hit = this.folderOf(doc.uri);
     const known = hit?.f.repo.data?.packages ?? [];
     const diags: vscode.Diagnostic[] = [];
+    let hidden = 0;
     for (const r of refs) {
       const range = new vscode.Range(r.line, r.start, r.line, r.end);
       const bad = result.findings.find((x) => x.ref === r);
-      if (bad) {
+      if (bad && !packageShown(bad.advisories, onlyChanged, at.f.changes.isChanged({ file: at.rel, line: r.line + 1, endLine: null }))) hidden++;
+      else if (bad) {
         const message = packageMessage(r.name, r.version, bad.advisories);
-        const d = new vscode.Diagnostic(range, r.declared ? `${message}. ${r.version} is what package-lock.json installs for ${r.declared}; after a change here, run npm install.` : message, diagnosticSeverity(worstSeverity(bad.advisories)));
+        // A malicious package is an error whatever its advisory's severity says.
+        const d = new vscode.Diagnostic(range, r.declared ? `${message}. ${r.version} is what package-lock.json installs for ${r.declared}; after a change here, run npm install.` : message, diagnosticSeverity(bad.advisories.some(isMalicious) ? "critical" : worstSeverity(bad.advisories)));
         d.source = "Valystrum packages";
         d.code = bad.advisories[0]!.id;
         diags.push(d);
@@ -1100,6 +1110,7 @@ export class Controller implements vscode.Disposable {
       if (note) { const d = new vscode.Diagnostic(range, note, vscode.DiagnosticSeverity.Warning); d.source = "Valystrum packages"; diags.push(d); }
     }
     const notes: string[] = [];
+    if (hidden) notes.push(`${hidden === 1 ? "One vulnerable package on a line your branch did not change is" : `${hidden} vulnerable packages on lines your branch did not change are`} not marked. The setting Show only changed lines shows them all.`);
     if (result.unanswered.length) notes.push(`Valystrum has no advisory data for ${result.unanswered.join(", ")} packages yet, so they were not checked. This is not a clean result.`);
     if (result.skipped) notes.push(`Only the first 2,000 packages of this file were checked; ${result.skipped} were left out.`);
     if (unread) notes.push(`${unread === 1 ? "One line" : `${unread} lines`} of this file ${unread === 1 ? "is" : "are"} longer than 2,000 characters and ${unread === 1 ? "was" : "were"} not read, so a package on ${unread === 1 ? "it" : "them"} was not checked. This is not a clean result.`);
@@ -1229,6 +1240,8 @@ export class Controller implements vscode.Disposable {
       organisation: () => this.organisation,
       flush: async () => { clearTimeout(this.renderTimer); await this.renderNow(); },
       verdict: (f: FolderState) => f.verdict,
+      panel: () => this.tree,
+      gateItem: () => this.status.gate,
       /** What this extension keeps in its own secret storage: since the sign-in part, never a session. */
       ownSession: () => this.context.secrets.get(LEGACY_SESSION_KEY),
       /** A test run refuses the editor's consent dialog: the test hands the sign-in part's own answer in its place. */

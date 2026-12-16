@@ -5,8 +5,8 @@
  */
 import * as vscode from "vscode";
 import type { Advisory } from "../core/package-checker.ts";
-import { describeAdvisory } from "../core/package-checker.ts";
-import { describeProvenance, hoverModel, levelOf, placeOf, type Context, type Finding, type Severity } from "../core/model.ts";
+import { describeAdvisory, packageHeadline } from "../core/package-checker.ts";
+import { deadlineNote, describeProvenance, hoverModel, levelOf, placeOf, type Context, type Finding, type Severity } from "../core/model.ts";
 
 const LEVEL: Record<ReturnType<typeof levelOf>, vscode.DiagnosticSeverity> = {
   error: vscode.DiagnosticSeverity.Error, warning: vscode.DiagnosticSeverity.Warning, information: vscode.DiagnosticSeverity.Information,
@@ -31,7 +31,8 @@ export function findingRange(f: Finding, doc?: vscode.TextDocument): vscode.Rang
 }
 
 export function toDiagnostic(f: Finding, baseUrl: string | null, doc?: vscode.TextDocument): vscode.Diagnostic {
-  const text = [f.title && f.message ? `${f.title}: ${f.message}` : f.title || f.message || f.ruleId, `(${describeProvenance(f.provenance)}${f.moved ? "; this line was edited since" : ""})`].join(" ");
+  const due = deadlineNote(f);
+  const text = [f.title && f.message ? `${f.title}: ${f.message}` : f.title || f.message || f.ruleId, `(${describeProvenance(f.provenance)}${f.moved ? "; this line was edited since" : ""}${due ? `; ${due}` : ""})`].join(" ");
   const d = new vscode.Diagnostic(findingRange(f, doc), text, diagnosticSeverity(f.severity));
   d.source = "Valystrum";
   const link = safeLink(f.register?.url, baseUrl);
@@ -60,5 +61,5 @@ export function hoverFor(f: Finding, ctx: Context | null, baseUrl: string | null
 export function packageMessage(name: string, version: string, advisories: readonly Advisory[]): string {
   const shown = advisories.slice(0, 3).map(describeAdvisory);
   const more = advisories.length > 3 ? `; and ${advisories.length - 3} more` : "";
-  return `${name} ${version} is vulnerable: ${shown.join("; ")}${more}`;
+  return `${packageHeadline(name, version, advisories)}. ${shown.join("; ")}${more}`;
 }

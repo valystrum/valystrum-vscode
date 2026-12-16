@@ -2,7 +2,8 @@ import * as vscode from "vscode";
 import { describeRequest, KIND_LABEL } from "../core/exceptions.ts";
 import type { IdeException } from "../core/contract.ts";
 import { describeVerdict } from "../core/gate.ts";
-import { isQuiet, plainLabel, since, SEVERITIES, type Finding, type Severity } from "../core/model.ts";
+import { byUrgency, deadlineNote, exposureOf, isQuiet, plainLabel, since, SEVERITIES, urgencyOf, type Finding, type Severity } from "../core/model.ts";
+import { worstSeverity } from "../core/package-checker.ts";
 import { credentialsSentence } from "../core/repo.ts";
 import type { Controller, FolderState } from "./controller.ts";
 import { HELP_CONNECT_CI, SCAN_CHANGED_SENDS } from "./controller.ts";
@@ -58,7 +59,8 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
         const i = new vscode.TreeItem(`Will my PR pass? ${d.label}`, open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
         i.iconPath = new vscode.ThemeIcon(GATE_ICON[v.kind]);
         i.tooltip = d.detail;
-        i.description = v.kind === "blocked" ? `${v.blocking.length} blocking` : undefined;
+        const exposure = v.kind === "pass" || v.kind === "blocked" ? exposureOf(n.f.repo.data?.asset) : null;
+        i.description = [v.kind === "blocked" ? `${v.blocking.length} blocking` : "", exposure ? `the asset is ${exposure}` : ""].filter(Boolean).join(" · ") || undefined;
         return i;
       }
       case "older": {
@@ -90,7 +92,8 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
       case "finding": {
         const f = n.finding;
         const i = new vscode.TreeItem(f.title || f.ruleId);
-        i.description = `${f.file}:${f.line}`;
+        const due = deadlineNote(f);
+        i.description = `${f.file}:${f.line}${due ? ` · ${due}` : ""}`;
         i.tooltip = `${f.title}\n${f.file}:${f.line}`;
         i.iconPath = new vscode.ThemeIcon(f.kind === "secret" ? "key" : "shield");
         // Opens the finding's line, with how to fix it beside it.
@@ -151,6 +154,8 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
     if (d?.scan) {
       out.push({ t: "info", label: d.otherBranch ? `Default branch ${d.scan.branch}, commit ${d.scan.commitSha.slice(0, 7)}` : `${d.scan.branch}, commit ${d.scan.commitSha.slice(0, 7)}`, description: d.otherBranch ? "this branch has no CI scan yet" : "last CI scan", icon: "git-commit" });
     }
+    const exposure = exposureOf(d?.asset);
+    if (exposure && d?.asset) out.push({ t: "info", label: "Exposure", description: `${exposure}: ${plainLabel(d.asset.name)}`, icon: "globe", tooltip: "The repository's asset in Valystrum. It does not change a finding's severity or the gate." });
     if (f.repo.leftOut) {
       const n = f.repo.leftOut;
       out.push({ t: "info", label: `${n} ${n === 1 ? "finding" : "findings"} left out`, description: "their path is not inside the repository", icon: "warning", tooltip: "Valystrum named a file outside this repository. Such a finding is not shown or opened." });
@@ -166,7 +171,7 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
       out.push({ t: "info", label: "Showing every finding", description: "the changed lines could not be read", icon: "info", tooltip: `Valystrum shows findings on the lines your branch changed, but ${f.changes.problem}, so every finding is shown.` });
     }
     for (const s of SEVERITIES) {
-      const items = loud.filter((x) => x.severity === s);
+      const items = loud.filter((x) => x.severity === s).sort(urgent);
       if (items.length) out.push({ t: "group", f, severity: s, items });
     }
     // How many it hides, always: with findings shown above it, or none.
@@ -183,7 +188,8 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
     if (quiet.length) out.push({ t: "quiet", f, items: quiet });
     if (f.requests.requests.length) out.push({ t: "requests", f, items: f.requests.requests });
     else if (f.requests.problem && st.kind === "ready") out.push({ t: "info", label: "Requests to close: not read", description: f.requests.problem, icon: "warning", tooltip: f.requests.problem });
-    if (d?.packages.some((p) => p.advisories.length)) out.push({ t: "packages", f, items: d.packages.filter((p) => p.advisories.length) });
+    const packageUrgency = (p: { advisories: Array<{ severity: string; kev: boolean }> }) => ({ severity: worstSeverity(p.advisories), kev: p.advisories.some((a) => a.kev === true), deadline: null });
+    if (d?.packages.some((p) => p.advisories.length)) out.push({ t: "packages", f, items: d.packages.filter((p) => p.advisories.length).sort((a, b) => byUrgency(packageUrgency(a), packageUrgency(b))) });
     return out;
   }
 
@@ -191,7 +197,7 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
   private forGate(f: FolderState): Node[] {
     const v = f.verdict;
     if (!v) return [];
-    if (v.kind === "blocked") return v.blocking.map((finding) => ({ t: "finding", f, finding }) as Node);
+    if (v.kind === "blocked") return [...v.blocking].sort(urgent).map((finding) => ({ t: "finding", f, finding }) as Node);
     if (v.kind === "not_checked" && !v.rule) return [{ t: "info", label: "Refresh findings", description: "read the gate rule again", icon: "refresh", tooltip: v.why, command: { command: "valystrum.refresh", title: "Refresh findings" } }];
     if (v.kind === "not_checked") return [{ t: "info", label: "Scan changed files", description: "check them as they are now", icon: "play", tooltip: `${v.why}\n\n${SCAN_CHANGED_SENDS}`, command: { command: "valystrum.scanChanged", title: "Scan changed files" } }];
     if (v.kind === "pass") return v.noRules.map((x) => ({ t: "info", label: plainLabel(x.path, 80), description: "no rules for this file", icon: "dash", tooltip: `Not checked: ${x.why ?? "the editor has no rules for it"}. It does not hold back a pass.` }) as Node);
@@ -200,5 +206,8 @@ export class FindingsTree implements vscode.TreeDataProvider<Node>, vscode.Dispo
 }
 
 const GATE_ICON = { pass: "pass", blocked: "error", not_checked: "question", no_gate: "circle-slash", report: "info" } as const;
+
+/** Severity, then known exploited, then the earlier deadline (core/model.ts: byUrgency). */
+const urgent = (a: Finding, b: Finding) => byUrgency(urgencyOf(a), urgencyOf(b));
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

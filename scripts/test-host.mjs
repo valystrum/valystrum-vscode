@@ -30,6 +30,10 @@ function fixture(name) {
   writeFileSync(join(dir, "src", "a.ts"), 'import { db } from "./db";\n\nexport function find(name: string) { return db.query("SELECT * FROM t WHERE n = \'" + name + "\'"); }\n\nexport const h = (s: string) => require("crypto").createHash("md5").update(s).digest("hex");\n');
   writeFileSync(join(dir, "src", "b.ts"), "eval(input);\nconst accepted = 1;\n");
   writeFileSync(join(dir, "package.json"), '{\n  "dependencies": {\n    "lodash": "4.17.20"\n  }\n}\n');
+  // A committed manifest the branch did not change: with changed lines only, only a malicious package of it is marked.
+  // Not a package.json, which the editor's own npm support opens (and so has checked) before the test sets its answer.
+  mkdirSync(join(dir, "shop"), { recursive: true });
+  writeFileSync(join(dir, "shop", "requirements.txt"), "evil-pkg==1.0.0\nold-pkg==2.0.0\n");
   writeFileSync(join(dir, ".env"), "SECRET_TOKEN=abc123\n");
   // A file git ignores, though it is code the extension could check.
   writeFileSync(join(dir, "src", "local.ts"), "eval(localOnly);\n");

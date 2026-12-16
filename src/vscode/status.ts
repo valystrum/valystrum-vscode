@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { describeVerdict } from "../core/gate.ts";
+import { exposureOf } from "../core/model.ts";
 import { SCAN_CHANGED_SENDS, type Controller } from "./controller.ts";
 
 const GATE_TEXT = { pass: "$(pass) PR: pass", blocked: "$(error) PR: blocked", not_checked: "$(question) PR: not checked", no_gate: "$(circle-slash) PR: no gate set", report: "$(info) PR: report only" } as const;
@@ -10,7 +11,8 @@ const GATE_TEXT = { pass: "$(pass) PR: pass", blocked: "$(error) PR: blocked", n
  */
 export class StatusView implements vscode.Disposable {
   private readonly item: vscode.StatusBarItem;
-  private readonly gate: vscode.StatusBarItem;
+  /** "Will my PR pass?" (read by the host tests). */
+  readonly gate: vscode.StatusBarItem;
   private readonly sub: vscode.Disposable;
 
   constructor(c: Controller) {
@@ -30,7 +32,8 @@ export class StatusView implements vscode.Disposable {
       const d = describeVerdict(f.verdict, f.changes.defaultBranch);
       this.gate.text = GATE_TEXT[f.verdict.kind];
       const scan = f.verdict.kind === "not_checked" && f.verdict.rule !== null;
-      this.gate.tooltip = `Will my PR pass? ${d.detail}${scan ? `\n\n${SCAN_CHANGED_SENDS}` : ""}`;
+      const exposure = f.verdict.kind === "pass" || f.verdict.kind === "blocked" ? exposureOf(f.repo.data?.asset) : null;
+      this.gate.tooltip = `Will my PR pass? ${d.detail}${scan ? `\n\n${SCAN_CHANGED_SENDS}` : ""}${exposure ? ` The repository's asset is ${exposure}.` : ""}`;
       this.gate.command = scan ? "valystrum.scanChanged" : "valystrum.findings.focus";
       this.gate.show();
     };
