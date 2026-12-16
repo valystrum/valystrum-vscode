@@ -754,7 +754,7 @@ test("Fix with my assistant: one prompt with the finding, the advice and the lin
     copied = "";
     await vscode.commands.executeCommand("valystrum.fixWithAssistant", { from: "panel" });
     const fromPage = await waitFor("the page's prompt", () => copied || undefined);
-    assert.ok(fromPage.includes(`(rule ${SQLI})`) && fromPage.includes(`Where: src/a.ts, line ${f.line}.`), fromPage);
+    assert.ok(fromPage.includes(`(rule ${SQLI})`) && fromPage.includes(`Where: src/a.ts, line ${f.line}.`), `the page's prompt, line ${f.line}:\n${fromPage}`);
     // Unsaved changes: the finding moves with them, and no code goes, since only the text a check read may.
     const edit = new vscode.WorkspaceEdit();
     edit.insert(doc.uri, new vscode.Position(0, 0), "// not saved\n");
@@ -764,7 +764,8 @@ test("Fix with my assistant: one prompt with the finding, the advice and the lin
     copied = "";
     await vscode.commands.executeCommand("valystrum.fixWithAssistant", { finding: moved });
     const unsaved = await waitFor("the prompt of an unsaved file", () => copied || undefined);
-    assert.ok(unsaved.includes(`Where: src/a.ts, line ${moved.line}.`) && unsaved.includes("it is not included here") && !unsaved.includes("db.query"), unsaved);
+    // The file's own line, not the advice's examples (which hold a db.query call of their own).
+    assert.ok(unsaved.includes(`Where: src/a.ts, line ${moved.line}.`) && unsaved.includes("it is not included here") && !unsaved.includes("WHERE n = '"), `the unsaved file's prompt, line ${moved.line}:\n${unsaved}`);
     assert.deepEqual((await log()).slice(sent).filter((l) => l.method === "POST").map((l) => l.path), [], "nothing is sent for it");
   } finally {
     api.setPrompts({});
