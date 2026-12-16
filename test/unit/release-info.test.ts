@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import { channelOf, checkPartVersion, checkTag } from "../../scripts/release-info.ts";
 
@@ -21,5 +22,12 @@ describe("release channel", () => {
   it("the sign-in part must carry the same version", () => {
     assert.doesNotThrow(() => checkPartVersion("0.1.2", "0.1.2"));
     assert.throws(() => checkPartVersion("0.1.2", "0.1.1"));
+  });
+  it("the changelog's newest entry is the version of the package, the lock file and the sign-in part", () => {
+    const version = (JSON.parse(readFileSync("package.json", "utf8")) as { version: string }).version;
+    const lock = JSON.parse(readFileSync("package-lock.json", "utf8")) as { version: string; packages: Record<string, { version?: string }> };
+    assert.deepEqual([lock.version, lock.packages[""]?.version], [version, version]);
+    checkPartVersion(version, (JSON.parse(readFileSync("sign-in/package.json", "utf8")) as { version: string }).version);
+    assert.equal(/^## (\d+\.\d+\.\d+) \(/m.exec(readFileSync("CHANGELOG.md", "utf8"))?.[1], version);
   });
 });
