@@ -17,6 +17,8 @@ export interface StubConfig {
   scanFindings: Record<string, unknown[]>;
   scanStatus: "ok" | "delayed" | "unavailable";
   unreadFiles: string[];
+  /** How long a scan takes to answer, so a test can act while one is under way. */
+  scanDelayMs: number;
   packages: { vulnerable: unknown[]; unanswered: string[] };
   /** Every /api/ide answer is this instead (status, body, headers). */
   fail: { status: number; body?: unknown; headers?: Record<string, string> } | null;
@@ -76,6 +78,7 @@ const defaults = (): StubConfig => ({
   scanFindings: {},
   scanStatus: "ok",
   unreadFiles: [],
+  scanDelayMs: 0,
   packages: { vulnerable: [], unanswered: [] },
   fail: null,
   drop: false,
@@ -337,6 +340,7 @@ export async function startStub(): Promise<{ url: string; port: number; close():
         const b = entry.body as { repo: string; files: Array<{ path: string; content: string }> };
         if (b.files.length > 5) return json(res, 422, { ok: false, error: { code: "too_many_files", message: "A request checks at most 5 files." } }, h);
         if (b.files.some((f) => /(^|\/)\.env/.test(f.path))) return json(res, 422, { ok: false, error: { code: "secret_file", message: "files[0] is a secrets file by its name." } }, h);
+        if (config.scanDelayMs) await new Promise((r) => setTimeout(r, config.scanDelayMs));
         const files = b.files.map((f) => {
           const unread = config.unreadFiles.includes(f.path);
           const answered = config.scanStatus === "ok" ? !unread : false;

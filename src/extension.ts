@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { noticeText } from "./core/model.ts";
+import { registerAgentTool } from "./vscode/agent-tool.ts";
 import { Controller, HELP_CONNECT_CI } from "./vscode/controller.ts";
 
 let controller: Controller | undefined;
@@ -35,6 +36,7 @@ export async function activate(context: vscode.ExtensionContext) {
         const r = await controller!.addMcpServer();
         void vscode.window.showInformationMessage(noticeText(r));
       }),
+      registerAgentTool(controller),
     );
     await controller.start();
   };

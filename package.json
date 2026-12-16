@@ -290,6 +290,33 @@
         }
       ]
     },
+    "languageModelTools": [
+      {
+        "name": "valystrum_check_changes",
+        "displayName": "Valystrum: check changed files",
+        "toolReferenceName": "valystrumCheck",
+        "canBeReferencedInPrompt": true,
+        "when": "isWorkspaceTrusted",
+        "userDescription": "Check files you changed with Valystrum, as saving them would, and say whether the pull request would pass.",
+        "modelDescription": "Checks up to 5 files of the open workspace with Valystrum's code scan, as saving them would: an ignored or secret file is never sent. Give paths of files in the workspace, never code. Answers each file's findings (severity, rule, line) and whether the pull request would pass the merge gate: pass, blocked or not checked. One check runs at a time, at most 6 in 10 minutes; a busy scanner answers not checked, never pass.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "maxItems": 5
+            }
+          },
+          "required": [
+            "paths"
+          ]
+        }
+      }
+    ],
     "mcpServerDefinitionProviders": [
       {
         "id": "valystrum.mcp",

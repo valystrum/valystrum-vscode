@@ -40,6 +40,8 @@ type TestApi = {
   panel(): { getChildren(n?: Node): Node[]; getTreeItem(n: Node): vscode.TreeItem };
   /** The status bar's "Will my PR pass?" item. */
   gateItem(): { text: string; tooltip: string | vscode.MarkdownString | undefined };
+  /** A fresh budget for the agent tool's checks, so each test starts from none. */
+  resetAgentBudget(): void;
 };
 /** A node of the side panel, as the tree hands it out. */
 type Node = { t: string; severity?: string; label?: string; finding?: Found };
@@ -1079,6 +1081,91 @@ test("thumbs-down: the How to fix panel offers it", () => withFeedback(async () 
   api.setPrompts({ pickFeedbackReason: async () => "advice_unclear", feedbackNote: async () => "" });
   assert.equal(await thumbsDown({ from: "panel" }), THANKS);
   assert.deepEqual((await feedbackSent()).at(-1), { rule: SQLI, reason: "advice_unclear" }, "the rule of the finding the panel shows");
+}));
+
+const AGENT_FILE = "src/agent.ts";
+const AGENT_TEXT = "export const x = 1;\neval(agentInput);\n";
+const agentEval = { kind: "sast", ruleId: "SAST-agent-eval", title: "Dynamic code", message: "eval of input", severity: "high", line: 2, endLine: 2, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null };
+/** The agent tool as an agent calls it: through the editor, by name, with paths only. */
+const agentCheck = async (paths: string[]) => {
+  const r = await vscode.lm.invokeTool("valystrum_check_changes", { input: { paths }, toolInvocationToken: undefined });
+  return r.content.map((p) => String((p as { value?: unknown }).value ?? "")).join("");
+};
+async function withAgent(cfg: Record<string, unknown>, fn: () => Promise<void>): Promise<void> {
+  await fsp.writeFile(join(FIXTURE, "src", "agent.ts"), AGENT_TEXT);
+  await control("config", { features: [...ALL_FEATURES, "gate"], scanFindings: { ...A_SCAN, [AGENT_FILE]: [agentEval] }, ...cfg });
+  api.resetAgentBudget();
+  try {
+    await vscode.commands.executeCommand("git.refresh");
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("the gate's verdict", () => api.folders()[0]!.verdict);
+    await fn();
+  } finally {
+    await control("config", { features: ALL_FEATURES, scanStatus: "ok", scanDelayMs: 0 });
+    api.resetAgentBudget();
+    await fsp.rm(join(FIXTURE, "src", "agent.ts"), { force: true });
+    await vscode.commands.executeCommand("valystrum.refresh");
+  }
+}
+
+test("the agent tool checks saved files as a save would and answers findings and the verdict", () => withAgent({}, async () => {
+  assert.ok(vscode.lm.tools.some((t) => t.name === "valystrum_check_changes"), "offered to the editor's agents");
+  const doc = await vscode.workspace.openTextDocument(file(AGENT_FILE));
+  const editor = await vscode.window.showTextDocument(doc);
+  await editor.edit((e) => e.insert(new vscode.Position(0, 0), "// UNSAVED_AGENT_9d2e\n"));
+  try {
+    const before = (await calls("/api/ide/scan")).length;
+    const answer = await agentCheck([AGENT_FILE]);
+    const sent = (await calls("/api/ide/scan")).slice(before);
+    assert.deepEqual(sent.map((l) => l.body), [{ repo: "acme/web", branch: "main", files: [{ path: AGENT_FILE, content: AGENT_TEXT }] }], "the saved text, never what is typed and not saved");
+    assert.ok(answer.startsWith(`${AGENT_FILE}: checked, 1 finding\n- high, line 2: Dynamic code (SAST-agent-eval)\n`), answer);
+    assert.match(answer, /\nMerge gate: blocked\. Blocked by /);
+    assert.ok(api.folders()[0]!.repo.all("low", true).some((x) => x.ruleId === "SAST-agent-eval"), "the findings show in the editor, as a save's do");
+  } finally {
+    await vscode.window.showTextDocument(doc);
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+  }
+}));
+
+test("the agent tool: an ignored file and a .env file are never sent", () => withAgent({}, async () => {
+  const before = (await calls("/api/ide/scan")).length;
+  const answer = await agentCheck(["src/local.ts", ".env"]);
+  assert.equal((await calls("/api/ide/scan")).length, before, "no request");
+  assert.ok(answer.includes("src/local.ts: not sent: git ignores it\n"), answer);
+  assert.ok(answer.includes(".env: not sent: it is a secrets file by its name\n"), answer);
+  assert.ok(!answer.includes("Merge gate: pass"), answer);
+}));
+
+test("the agent tool: a busy scanner answers not checked, never pass", () => withAgent({ scanStatus: "delayed" }, async () => {
+  const answer = await agentCheck([AGENT_FILE]);
+  assert.ok(answer.startsWith(`${AGENT_FILE}: not checked: Valystrum is busy: the check shares the scanner with saves. Try again in a moment.\n`), answer);
+  assert.ok(!answer.includes("Merge gate: pass"), answer);
+}));
+
+test("the agent tool: a second call while one runs, and a seventh in ten minutes, are refused", () => withAgent({ scanDelayMs: 1500 }, async () => {
+  const before = (await calls("/api/ide/scan")).length;
+  const first = agentCheck([AGENT_FILE]);
+  await waitFor("the first check under way", async () => (await calls("/api/ide/scan")).length > before);
+  assert.equal(await agentCheck([AGENT_FILE]), "Not checked: A check is already running. Ask again when it has answered.");
+  assert.match(await first, /^src\/agent\.ts: checked/);
+  await control("config", { scanDelayMs: 0 });
+  // A check counts when it starts, whatever it sends.
+  for (let i = 2; i <= 6; i++) assert.doesNotMatch(await agentCheck(["src/local.ts"]), /^Not checked: /, `check ${i}`);
+  assert.equal(await agentCheck([AGENT_FILE]), "Not checked: At most 6 checks in 10 minutes. Ask again in 10 minutes.");
+}));
+
+test("the agent tool: a path outside the workspace is not sent", () => withAgent({}, async () => {
+  const outside = join(FIXTURE, "..", "outside-agent.ts");
+  await fsp.writeFile(outside, "eval(x);\n");
+  try {
+    const before = (await calls("/api/ide/scan")).length;
+    const answer = await agentCheck([outside, "../outside-agent.ts"]);
+    assert.equal((await calls("/api/ide/scan")).length, before, "no request");
+    assert.equal(answer.split("\n").filter((l) => l.endsWith(": not sent: not in the workspace")).length, 2, answer);
+  } finally {
+    await fsp.rm(outside, { force: true });
+  }
 }));
 
 test("a remote with a password or token in its address is never sent, and the folder says what to fix", async () => {

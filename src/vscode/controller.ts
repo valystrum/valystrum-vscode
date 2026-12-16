@@ -10,9 +10,10 @@ import { AiInventory } from "../core/ai-inventory.ts";
 import { CryptoInventory } from "../core/crypto-inventory.ts";
 import { checkReason, ExceptionRequests, KIND_LABEL, requestFor, type ExceptionKind } from "../core/exceptions.ts";
 import { explainRefusal, explanationHtml, registerIdOf } from "../core/explain.ts";
-import { describeFixCheck, fixCheckOf } from "../core/fix-check.ts";
+import { describeFixCheck, fixCheckOf, notCheckedWhy } from "../core/fix-check.ts";
 import { versionFix } from "../core/fix-version.ts";
-import { fileCheck, gateAfterRead, gateVerdict, NOTHING_TO_CHECK, textHash, type FileCheck, type Verdict } from "../core/gate.ts";
+import { describeVerdict, fileCheck, gateAfterRead, gateVerdict, NOTHING_TO_CHECK, textHash, type FileCheck, type Verdict } from "../core/gate.ts";
+import { AGENT_CHECKS, AgentBudget, agentAnswer, type AgentFile } from "../core/agent-check.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, resolveFinding, since, type Context, type Finding } from "../core/model.ts";
 import { PackageChecker, isMalicious, licenceNote, packageShown, worstSeverity } from "../core/package-checker.ts";
@@ -226,6 +227,8 @@ export class Controller implements vscode.Disposable {
   private adviceShown: { f: FolderState; finding: Finding } | null = null;
   private rendering: Promise<void> | null = null;
   private renderAgain = false;
+  /** The agent tool's checks: one at a time, a few in ten minutes (the scanner is shared by the whole platform). */
+  private agentBudget = new AgentBudget();
 
   constructor(context: vscode.ExtensionContext, http: Http = fetchHttp) {
     this.context = context;
@@ -919,6 +922,94 @@ export class Controller implements vscode.Disposable {
   }
 
   /**
+   * The agent tool (agent-tool.ts): files of the workspace named by path, sent as a save sends them (the saved text, and
+   * never a file a save would not send), one request per folder; their findings and the merge gate's verdict as text.
+   * A busy or unread answer is "not checked", and the verdict is never "pass" unless every file asked was checked.
+   */
+  async checkForAgent(paths: readonly string[], token: vscode.CancellationToken): Promise<string> {
+    if (!vscode.workspace.isTrusted) return "Not checked: the workspace is not trusted.";
+    const api = this.api;
+    if (!api || !this.signedIn) return "Not checked: sign in to Valystrum in the editor first.";
+    if (paths.length === 0) return "Not checked: give at least one path of a file in the workspace.";
+    if (paths.length > AGENT_CHECKS.maxPaths) return `Not checked: at most ${AGENT_CHECKS.maxPaths} paths in one check.`;
+    const taken = this.agentBudget.take();
+    if (!taken.ok) return `Not checked: ${taken.why}`;
+    const ac = new AbortController();
+    const cancel = token.onCancellationRequested(() => ac.abort());
+    if (token.isCancellationRequested) ac.abort();
+    try {
+      const files: AgentFile[] = [];
+      const send = new Map<FolderState, Array<{ file: AgentFile; content: string }>>();
+      const touched = new Set<FolderState>();
+      const seen = new Set<string>();
+      for (const path of paths) {
+        const uri = await this.agentUri(path);
+        const hit = uri && vscode.workspace.getWorkspaceFolder(uri) ? this.folderOf(uri) : null;
+        if (!uri || !hit) { files.push({ path, state: "not_sent", why: "not in the workspace", findings: [] }); continue; }
+        if (seen.has(uri.toString())) continue;
+        seen.add(uri.toString());
+        touched.add(hit.f);
+        const file: AgentFile = { path: hit.rel, state: "not_sent", findings: [] };
+        files.push(file);
+        // As Scan changed files: the name and folder first, then the saved text, then every rule a save follows.
+        const byName = skipReason(hit.rel, this.settings.excludedFolders, () => "x");
+        if (byName) { file.why = SKIP_WHY[byName]; continue; }
+        const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+        let text: string;
+        try { text = await savedText(open, async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(uri))); } catch { file.why = "the editor could not read it"; continue; }
+        const skip = await this.skip(hit.f, uri, hit.rel, () => text);
+        if (skip) { file.why = skip.why; continue; }
+        if (!hit.f.repo.target) { file.why = "Valystrum has not said which repository this folder is yet"; continue; }
+        send.set(hit.f, [...(send.get(hit.f) ?? []), { file, content: text }]);
+      }
+      // One request per folder, in turn: the scanner is shared, so they do not race each other.
+      for (const [f, list] of send) {
+        const target = f.repo.target;
+        const r = target ? await api.scan({ repo: target.repo, ...(target.branch ? { branch: target.branch } : {}), files: list.map((x) => ({ path: x.file.path, content: x.content })) }, ac.signal) : null;
+        if (r && !r.ok && r.failure.kind === "signed_out") void this.onSessionsChanged();
+        const answered: Parameters<RepoController["applyPreview"]>[0] = [];
+        for (const { file, content } of list) {
+          const got = r?.ok && "data" in r ? r.data.files.find((x) => x.path === file.path && x.scanned) : undefined;
+          if (!got) {
+            file.state = "not_checked";
+            file.why = !r ? "Valystrum has not said which repository this folder is yet" : !r.ok && r.failure.kind === "cancelled" ? "the check was cancelled" : (notCheckedWhy(r, file.path) ?? "Valystrum could not read this file to the end.");
+            continue;
+          }
+          file.state = "checked";
+          file.findings = got.findings.map((x) => ({ severity: x.severity, title: x.title, ruleId: x.ruleId, line: x.line, suppressed: x.suppressed }));
+          answered.push({ path: got.path, cached: got.cached, findings: got.findings, content });
+        }
+        if (answered.length) await f.repo.applyPreview(answered);
+      }
+      await this.renderNow();
+      return agentAnswer(files, supports(api, "gate") ? this.agentVerdict(touched) : null);
+    } finally {
+      cancel.dispose();
+      taken.release();
+    }
+  }
+
+  /** A path an agent gave: absolute, or relative to a folder of the workspace (the first that has the file). */
+  private async agentUri(path: string): Promise<vscode.Uri | null> {
+    if (/^([a-zA-Z]:)?[\\/]/.test(path)) return vscode.Uri.file(path);
+    const tries = (vscode.workspace.workspaceFolders ?? []).map((w) => vscode.Uri.joinPath(w.uri, ...path.split(/[\\/]/)));
+    for (const uri of tries) if (await Promise.resolve(vscode.workspace.fs.stat(uri)).then(() => true, () => false)) return uri;
+    return tries[0] ?? null;
+  }
+
+  /**
+   * The worst verdict of the folders a check touched: blocked, then not checked (a folder with no verdict yet counts as
+   * not checked), then report only, no gate set, pass. Never one folder's pass while another's is worse.
+   */
+  private agentVerdict(folders: Iterable<FolderState>): { kind: string; label: string; detail: string } {
+    const rank = (v: Verdict | null) => (v === null ? 3 : { pass: 0, no_gate: 1, report: 2, not_checked: 4, blocked: 5 }[v.kind]);
+    let worst: FolderState | null = null;
+    for (const f of folders) if (!worst || rank(f.verdict) > rank(worst.verdict)) worst = f;
+    const v = worst?.verdict;
+    return v && worst ? { kind: v.kind, ...describeVerdict(v, worst.changes.defaultBranch) } : { kind: "not_checked", label: "not checked", detail: "" };
+  }
+
+  /**
    * The lines around a finding that may go in a prompt (core/assistant.ts: promptCode): only from the saved text a check
    * answered for. The name comes first, then that it is a plain file (a link can point anywhere) without unsaved changes.
    */
@@ -1365,6 +1456,7 @@ export class Controller implements vscode.Disposable {
       verdict: (f: FolderState) => f.verdict,
       panel: () => this.tree,
       gateItem: () => this.status.gate,
+      resetAgentBudget: () => { this.agentBudget = new AgentBudget(); },
       /** What this extension keeps in its own secret storage: since the sign-in part, never a session. */
       ownSession: () => this.context.secrets.get(LEGACY_SESSION_KEY),
       /** A test run refuses the editor's consent dialog: the test hands the sign-in part's own answer in its place. */
