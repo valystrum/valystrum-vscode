@@ -28,6 +28,25 @@ describe("Check the fix", () => {
     assert.equal(fixCheckOf(f, ok([]), "b.ts").kind, "not_checked", "a file the answer does not name");
     assert.equal(fixCheckOf(f, { ok: true, notModified: true }, "a.ts").kind, "not_checked");
   });
+  it("not checked, never gone, when a secret in the file may be hiding the code rule", () => {
+    const secret = (line: number, over: Partial<IdePreviewFinding> = {}) => site(line, { kind: "secret", ruleId: "SECRET-aws_access_key", ...over });
+    const hidden = { kind: "not_checked", why: "A secret on line 7 hides code findings there." };
+    assert.deepEqual(fixCheckOf(f, ok([secret(40), secret(7)]), "a.ts"), hidden);
+    assert.deepEqual(fixCheckOf({ kind: "iac", ruleId: "AVD-1" }, ok([secret(7)]), "a.ts"), hidden);
+    assert.equal(fixCheckOf(f, ok([secret(7, { suppressed: true })]), "a.ts").kind, "gone", "a silenced secret hides nothing");
+    assert.equal(fixCheckOf(f, ok([secret(7), site(12)]), "a.ts").kind, "still");
+    assert.equal(fixCheckOf({ kind: "secret", ruleId: "secret.github_token" }, ok([secret(7)]), "a.ts").kind, "gone", "nothing hides a secret");
+    const said = describeFixCheck(hidden as FixCheck, "R".repeat(200), `${"d".repeat(200)}.ts`);
+    assert.ok(said.includes("hides code findings there."), "the reason is not cut off");
+  });
+  it("says an infrastructure file was checked alone when its rule no longer fires", () => {
+    const c = fixCheckOf({ kind: "iac", ruleId: "AVD-1" }, ok([]), "a.ts");
+    assert.deepEqual(c, { kind: "gone", oneFile: true });
+    assert.equal(describeFixCheck(c, "AVD-1", "infra/main.tf"), `AVD-1 no longer fires in main.tf, checked as one file. CI checks it with the rest of its folder. ${FIX_CLOSES_NOTHING}`);
+    const long = describeFixCheck(c, "R".repeat(200), `${"d".repeat(200)}.tf`);
+    assert.ok(long.includes("CI checks it with the rest of its folder. "), "the sentence is not cut off");
+    assert.ok(noticeText(long).endsWith(FIX_CLOSES_NOTHING));
+  });
   it("says why a file was not checked", () => {
     assert.equal(notCheckedWhy(scan("delayed", true), "a.ts"), "Valystrum is busy: the check shares the scanner with saves. Try again in a moment.");
     assert.equal(notCheckedWhy(scan("unavailable", true), "a.ts"), "Valystrum's check is off or failed now.");

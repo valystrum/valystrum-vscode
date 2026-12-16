@@ -1,12 +1,13 @@
 /**
  * "Check the fix": one file as it is in the editor, asked whether the rule of one finding still fires in it. An answer
- * that did not read the file is "not checked", never "gone". No editor imports.
+ * that did not read the file, or may hide the rule, is "not checked", never "gone". No editor imports.
  */
 import type { ApiResult } from "./api.ts";
 import type { IdePreviewFinding, IdeScan } from "./contract.ts";
 import { plainLabel, type Finding } from "./model.ts";
 
-export type FixCheck = { kind: "gone" } | { kind: "still"; lines: number[]; silenced: boolean } | { kind: "not_checked"; why: string };
+/** `oneFile`: an infrastructure file was checked alone, so a rule that needs other files of its folder may not fire. */
+export type FixCheck = { kind: "gone"; oneFile?: true } | { kind: "still"; lines: number[]; silenced: boolean } | { kind: "not_checked"; why: string };
 
 type Rule = Pick<Finding, "kind" | "ruleId">;
 /** A secret of the last CI scan is `secret.<type>` here (model.ts); the check of a file answers `SECRET-<type>`. */
@@ -29,7 +30,12 @@ export function fixCheckOf(f: Rule, r: ApiResult<IdeScan>, path: string): FixChe
   if (why !== null) return { kind: "not_checked", why };
   const file = r.ok && "data" in r ? r.data.files.find((x) => x.path === path) : undefined;
   const matches = (file?.findings ?? []).filter((p) => sameRule(f, p));
-  if (!matches.length) return { kind: "gone" };
+  if (!matches.length) {
+    // Valystrum drops a code finding on the line of a secret that is not silenced (one finding per line), so the rule may only be hidden.
+    const hiding = f.kind === "secret" ? [] : (file?.findings ?? []).filter((p) => p.kind === "secret" && !p.suppressed).map((p) => p.line);
+    if (hiding.length) return { kind: "not_checked", why: `A secret on line ${Math.min(...hiding)} hides code findings there.` };
+    return f.kind === "iac" ? { kind: "gone", oneFile: true } : { kind: "gone" };
+  }
   const loud = matches.filter((p) => !p.suppressed);
   const lines = [...new Set((loud.length ? loud : matches).map((p) => p.line))].sort((a, b) => a - b);
   return { kind: "still", lines, silenced: !loud.length };
@@ -45,7 +51,7 @@ export function describeFixCheck(c: FixCheck, rule: string, file: string): strin
   const what = plainLabel(rule);
   const where = plainLabel(file.slice(file.lastIndexOf("/") + 1));
   let head: string;
-  if (c.kind === "gone") head = `${what} no longer fires in ${where} as it is in the editor.`;
+  if (c.kind === "gone") head = c.oneFile ? `${what} no longer fires in ${where}, checked as one file. CI checks it with the rest of its folder.` : `${what} no longer fires in ${where} as it is in the editor.`;
   else if (c.kind === "not_checked") head = `Not checked, ${what} in ${where}: ${c.why}`;
   else {
     const more = c.lines.length > 5 ? ` and ${c.lines.length - 5} more` : "";
