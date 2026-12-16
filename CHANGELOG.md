@@ -3,7 +3,7 @@
 Versions follow [SemVer](https://semver.org). A version with an odd minor number (0.1.x, 0.3.x) is published as a
 pre-release, one with an even minor number as a release.
 
-## Unreleased
+## 0.2.0 (2026-12-16)
 
 - Findings are shown by default only on the lines your branch changed against the default branch, committed or not, and everywhere in a new file; the status bar counts those. The setting `valystrum.showOnlyChangedLines` shows every finding; it is read from your user settings only, so a repository's settings cannot change it.
 - When the changed lines cannot be read, every finding is shown and the side panel says why. A finding of the last CI scan in a file that is no longer the text CI scanned is shown, never hidden as older by a line number of another text.
