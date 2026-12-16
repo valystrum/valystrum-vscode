@@ -29,6 +29,8 @@ function fixture(name) {
   mkdirSync(join(dir, "src"), { recursive: true });
   writeFileSync(join(dir, "src", "a.ts"), 'import { db } from "./db";\n\nexport function find(name: string) { return db.query("SELECT * FROM t WHERE n = \'" + name + "\'"); }\n\nexport const h = (s: string) => require("crypto").createHash("md5").update(s).digest("hex");\n');
   writeFileSync(join(dir, "src", "b.ts"), "eval(input);\nconst accepted = 1;\n");
+  // The file the Check the fix tests check and change.
+  writeFileSync(join(dir, "src", "fix.ts"), "export const run = (x: string) => eval(x);\n");
   writeFileSync(join(dir, "package.json"), '{\n  "dependencies": {\n    "lodash": "4.17.20"\n  }\n}\n');
   // A committed manifest the branch did not change: with changed lines only, only a malicious package of it is marked.
   // Not a package.json, which the editor's own npm support opens (and so has checked) before the test sets its answer.

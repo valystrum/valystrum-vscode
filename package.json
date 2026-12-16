@@ -143,6 +143,12 @@
         "title": "Fix with my assistant",
         "category": "Valystrum",
         "icon": "$(wand)"
+      },
+      {
+        "command": "valystrum.checkFix",
+        "title": "Check the fix",
+        "category": "Valystrum",
+        "icon": "$(check)"
       }
     ],
     "viewsContainers": {
@@ -204,6 +210,10 @@
           "when": "valystrum.signedIn"
         },
         {
+          "command": "valystrum.checkFix",
+          "when": "valystrum.signedIn"
+        },
+        {
           "command": "valystrum.openFinding",
           "when": "false"
         },
@@ -257,6 +267,11 @@
           "command": "valystrum.fixWithAssistant",
           "when": "view == valystrum.findings && viewItem =~ /^finding/",
           "group": "valystrum@4"
+        },
+        {
+          "command": "valystrum.checkFix",
+          "when": "view == valystrum.findings && viewItem =~ /^finding/",
+          "group": "valystrum@5"
         }
       ]
     },

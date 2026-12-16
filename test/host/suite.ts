@@ -879,6 +879,62 @@ test("with an older Valystrum the hover is as in 0.2.0", async () => {
   }
 });
 
+const FIX_FILE = "src/fix.ts";
+const FIX_RULE = "SAST-fix-eval";
+const fixEval = (line: number) => ({ kind: "sast", ruleId: FIX_RULE, title: "Dynamic code", message: "eval of input", severity: "high", line, endLine: line, column: null, endColumn: null, cwe: "CWE-95", fix: "", suppressed: false, finding: null });
+const fixFinding = () => api.folders()[0]!.repo.all("low", true).find((x) => x.ruleId === FIX_RULE && x.file === FIX_FILE);
+const checkFix = (finding: Found) => vscode.commands.executeCommand<string | undefined>("valystrum.checkFix", { finding });
+/** What a check of src/a.ts answers since the gate tests: later tests read its finding. */
+const A_SCAN = { "src/a.ts": [{ kind: "sast", ruleId: SQLI, title: "t", message: "", severity: "high", line: 4, endLine: 4, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null }] };
+const CLOSES_NOTHING = "This closes nothing in Valystrum: the finding closes when CI scans the branch.";
+
+test("Check the fix: it says still there with the line", async () => {
+  await control("config", { scanFindings: { ...A_SCAN, [FIX_FILE]: [fixEval(1)] } });
+  await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file(FIX_FILE)));
+  await vscode.commands.executeCommand("valystrum.scanFile");
+  const f = await waitFor("the finding of src/fix.ts", fixFinding, 10000);
+  const d = await waitFor("its diagnostic", () => diags(FIX_FILE)[0]);
+  const titles = ((await vscode.commands.executeCommand("vscode.executeCodeActionProvider", file(FIX_FILE), d.range)) as vscode.CodeAction[]).map((a) => a.title);
+  assert.ok(titles.includes("Valystrum: check the fix"), JSON.stringify(titles));
+  assert.equal(await checkFix(f), `${FIX_RULE} still fires in fix.ts on line 1. ${CLOSES_NOTHING}`);
+});
+
+test("Check the fix: it says not checked when Valystrum answers delayed, never gone", async () => {
+  await control("config", { scanStatus: "delayed" });
+  try {
+    const said = await checkFix(fixFinding()!);
+    assert.equal(said, `Not checked, ${FIX_RULE} in fix.ts: Valystrum is busy: the check shares the scanner with saves. Try again in a moment. ${CLOSES_NOTHING}`);
+    assert.ok(fixFinding(), "the finding stays in the side panel");
+  } finally {
+    await control("config", { scanStatus: "ok" });
+  }
+});
+
+test("Check the fix: it sends that file's editor text only", async () => {
+  const doc = await vscode.workspace.openTextDocument(file(FIX_FILE));
+  const editor = await vscode.window.showTextDocument(doc);
+  await editor.edit((e) => e.insert(new vscode.Position(0, 0), "// EDITOR_ONLY_4b1c\n"));
+  try {
+    const before = (await calls("/api/ide/scan")).length;
+    await checkFix(fixFinding()!);
+    const sent = (await calls("/api/ide/scan")).slice(before);
+    assert.equal(sent.length, 1, "one request");
+    assert.deepEqual(sent[0]!.body, { repo: "acme/web", branch: "main", files: [{ path: FIX_FILE, content: doc.getText() }] });
+    assert.ok(doc.getText().includes("EDITOR_ONLY_4b1c") && doc.isDirty, "the text as it is in the editor, not saved");
+  } finally {
+    await vscode.window.showTextDocument(doc);
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+  }
+});
+
+test("Check the fix: it says gone when the rule no longer fires in the editor's text", async () => {
+  await control("config", { scanFindings: { ...A_SCAN, [FIX_FILE]: [] } });
+  const said = await checkFix(await waitFor("the finding of src/fix.ts", fixFinding));
+  assert.equal(said, `${FIX_RULE} no longer fires in fix.ts as it is in the editor. ${CLOSES_NOTHING}`);
+  await waitFor("the finding gone from the side panel", () => !fixFinding());
+  await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+});
+
 test("Not a problem here: a comment above the line in the file's own form, with the reason; asking to close as well only on a yes", async () => {
   const d = await waitFor("a finding on src/a.ts", () => diags("src/a.ts")[0]);
   const titles = ((await vscode.commands.executeCommand("vscode.executeCodeActionProvider", file("src/a.ts"), d.range)) as vscode.CodeAction[]).map((a) => a.title);

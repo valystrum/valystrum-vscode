@@ -9,6 +9,7 @@ import { AiInventory } from "../core/ai-inventory.ts";
 import { CryptoInventory } from "../core/crypto-inventory.ts";
 import { checkReason, ExceptionRequests, KIND_LABEL, requestFor, type ExceptionKind } from "../core/exceptions.ts";
 import { explainRefusal, explanationHtml, registerIdOf } from "../core/explain.ts";
+import { describeFixCheck, fixCheckOf } from "../core/fix-check.ts";
 import { versionFix } from "../core/fix-version.ts";
 import { fileCheck, gateAfterRead, gateVerdict, NOTHING_TO_CHECK, textHash, type FileCheck, type Verdict } from "../core/gate.ts";
 import { fetchHttp, type Http } from "../core/http.ts";
@@ -827,6 +828,39 @@ export class Controller implements vscode.Disposable {
   }
 
   /**
+   * "Check the fix": the finding's file as it is in the editor, checked once (no queue, no retry), and whether the same
+   * rule still fires there. It sends what Scan this file sends and closes nothing in Valystrum. Returns what it says.
+   */
+  async checkFix(arg?: unknown): Promise<string | undefined> {
+    if (!this.guard()) return;
+    const hit = this.findingFrom(arg);
+    if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
+    const { f, finding } = hit;
+    const api = this.api;
+    const target = f.repo.target;
+    if (!api || !target) { void info("Valystrum: Valystrum has not said which repository this folder is yet."); return; }
+    const uri = fromRelative(f.git?.root ?? f.folder.uri, finding.file);
+    let doc: vscode.TextDocument;
+    try { doc = await vscode.workspace.openTextDocument(uri); } catch { void warn(`Valystrum: ${plainLabel(finding.file, 80)} could not be opened, so nothing was checked.`); return; }
+    const content = doc.getText();
+    const reason = await this.skip(f, uri, finding.file, () => content);
+    if (reason) { void info(`Valystrum does not check this file: ${reason.why}`); return; }
+    const r = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "Valystrum: checking the fix", cancellable: true },
+      (_p, token) => { const ac = new AbortController(); token.onCancellationRequested(() => ac.abort()); return api.scan({ repo: target.repo, ...(target.branch ? { branch: target.branch } : {}), files: [{ path: finding.file, content }] }, ac.signal); },
+    );
+    if (!r.ok && r.failure.kind === "cancelled") return;
+    if (!r.ok && r.failure.kind === "signed_out") void this.onSessionsChanged();
+    const c = fixCheckOf(finding, r, finding.file);
+    // The file's findings become what the check read, unless it says nothing of this finding (a secret may hide it there).
+    const read = c.kind !== "not_checked" && r.ok && "data" in r ? r.data.files.find((x) => x.path === finding.file && x.scanned) : undefined;
+    if (read) await f.repo.applyPreview([{ path: read.path, cached: read.cached, findings: read.findings, content }]);
+    const said = describeFixCheck(c, finding.ruleId, finding.file);
+    note(said);
+    return said;
+  }
+
+  /**
    * The lines around a finding that may go in a prompt (core/assistant.ts: promptCode): only from the saved text a check
    * answered for. The name comes first, then that it is a plain file (a link can point anywhere) without unsaved changes.
    */
@@ -860,6 +894,7 @@ export class Controller implements vscode.Disposable {
       seen.add(finding.key);
       out.push(this.action("Valystrum: how to fix this", "valystrum.howToFix", hit.f, finding, d));
       out.push(this.action("Valystrum: fix with my assistant", ASSISTANT_COMMAND, hit.f, finding, d));
+      out.push(this.action("Valystrum: check the fix", "valystrum.checkFix", hit.f, finding, d));
       if (finding.kind !== "secret" && !isQuiet(finding)) out.push(this.action("Valystrum: not a problem here (add a comment)", "valystrum.notAProblem", hit.f, finding, d));
       if (!finding.register) continue;
       if (supports(this.api, "explain")) out.push(this.action("Valystrum: explain this finding", "valystrum.explain", hit.f, finding, d));
