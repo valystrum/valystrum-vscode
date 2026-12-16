@@ -9,8 +9,11 @@ export interface ExplainPanel { panel: vscode.WebviewPanel; lastHtml: string }
  * extension writes. One panel of a kind is reused, so the next finding replaces the one before.
  */
 export function showPage(existing: ExplainPanel | null, kind: { viewType: string; title: string; commands?: readonly string[] }, html: string): ExplainPanel {
+  const enableCommandUris = kind.commands?.length ? kind.commands : false;
   if (existing) {
     try {
+      // The commands the new page links to: the one before may have had fewer.
+      existing.panel.webview.options = { ...existing.panel.webview.options, enableCommandUris };
       existing.panel.webview.html = html;
       existing.panel.reveal(vscode.ViewColumn.Beside, true);
       existing.lastHtml = html;
@@ -19,7 +22,7 @@ export function showPage(existing: ExplainPanel | null, kind: { viewType: string
   }
   const panel = vscode.window.createWebviewPanel(kind.viewType, kind.title, { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, {
     enableScripts: false,
-    enableCommandUris: kind.commands?.length ? kind.commands : false,
+    enableCommandUris,
     enableForms: false,
     localResourceRoots: [],
     retainContextWhenHidden: false,

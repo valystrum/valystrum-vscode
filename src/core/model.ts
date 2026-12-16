@@ -123,7 +123,13 @@ export function previewFindings(file: { path: string; findings: IdePreviewFindin
   const out: Finding[] = [];
   for (const [i, p] of file.findings.entries()) {
     let register: Register | null = match.get(i)?.register ?? null;
-    if (!register && p.finding) register = { id: p.finding.id, number: p.finding.number, status: p.finding.status, reason: "", reviewAt: null, deadline: null, overdue: false, url: p.finding.url };
+    if (!register && p.finding) {
+      // Not paired by line (a secret is named differently by the two scans): CI's finding of the same register row still
+      // says its deadline, and its decision's reason and review date while the status is the one they were given for.
+      const held = free.find((f) => f.register?.id === p.finding!.id)?.register;
+      const decided = held?.status === p.finding.status ? held : undefined;
+      register = { id: p.finding.id, number: p.finding.number, status: p.finding.status, reason: decided?.reason ?? "", reviewAt: decided?.reviewAt ?? null, deadline: held?.deadline ?? null, overdue: held?.overdue ?? false, url: p.finding.url };
+    }
     out.push({
       key: `preview:${p.ruleId}:${file.path}:${p.line}`,
       kind: p.kind, ruleId: p.ruleId, title: p.title, message: p.message, severity: normaliseSeverity(p.severity),

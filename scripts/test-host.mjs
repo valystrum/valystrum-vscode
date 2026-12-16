@@ -39,7 +39,9 @@ function fixture(name) {
   writeFileSync(join(dir, ".env"), "SECRET_TOKEN=abc123\n");
   // A file git ignores, though it is code the extension could check.
   writeFileSync(join(dir, "src", "local.ts"), "eval(localOnly);\n");
-  writeFileSync(join(dir, ".gitignore"), ".env\nsrc/local.ts\n");
+  // An ignored file whose name is too long for Windows' old 8.3 form, so it also answers to a short name.
+  writeFileSync(join(dir, "src", "ignored-long-name.ts"), "eval(ignoredOnly);\n");
+  writeFileSync(join(dir, ".gitignore"), ".env\nsrc/local.ts\nsrc/ignored-long-name.ts\n");
   const git = (cwd, ...a) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.test", ...a], { cwd, stdio: "ignore" });
   git(dir, "init", "-q", "-b", "main");
   git(dir, "remote", "add", "origin", "https://github.com/acme/web.git");

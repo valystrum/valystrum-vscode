@@ -27,7 +27,7 @@ import { PROVIDER_ID, readSignInAnswer, SIGN_IN_COMMANDS, tokenSource, type Sign
 import { endLegacySession } from "../core/session.ts";
 import { anchorProblem, checkSuppressionReason, markerFor, placeSuppression, type PlaceResult } from "../core/suppress.ts";
 import { FolderChanges } from "./changes.ts";
-import { changedFiles, discoverGit, fromRelative, isIgnored, relativeTo, textAt, watchGit, type GitInfo } from "./git.ts";
+import { changedFiles, discoverGit, fromRelative, isIgnored, otherPath, refreshStatus, relativeTo, textAt, watchGit, type GitInfo } from "./git.ts";
 import { registerMcp, type McpRegistration } from "./mcp.ts";
 import { BomTree } from "./bom-tree.ts";
 import { showPage, type ExplainPanel } from "./explain-panel.ts";
@@ -50,6 +50,8 @@ export const MAX_CHANGED_FILES = 25;
 export const SCAN_CHANGED_SENDS = `A click sends up to ${MAX_CHANGED_FILES} changed files to Valystrum to be checked: what git says changed and what your branch changed against the default branch, including what others committed to the branch, as saved on disk.`;
 /** Why a file is not sent, as the end of a sentence. */
 const SKIP_WHY: Record<Skip, string> = { secret_name: "it is a secrets file by its name", bad_path: "its path is not inside the repository", excluded_folder: "it is in an excluded folder", not_scannable: "Valystrum has no rules for this kind of file", too_large: `it is over ${LIMITS.fileBytes.toLocaleString("en-GB")} bytes`, binary: "it is not a text file", generated: "it is generated", empty: "it is empty" };
+/** A check answered after a sign-out or another sign-in: what it found is not for who is signed in now. */
+const LATE_ANSWER = "You signed out or changed account while it ran, so its answer was dropped.";
 /** The argument the how-to-fix page's button passes: the finding the page shows. */
 const FROM_PANEL = "panel";
 /** The how-to-fix page's button and its thumbs-down link: the only commands that page may run. */
@@ -898,6 +900,7 @@ export class Controller implements vscode.Disposable {
     if (!hit) { void info("Valystrum: choose a finding in the Valystrum view, or put the cursor on a line it marks."); return; }
     const { f, finding } = hit;
     const api = this.api;
+    const session = this.sessionId;
     const target = f.repo.target;
     if (!api || !target) { void info("Valystrum: Valystrum has not said which repository this folder is yet."); return; }
     const uri = fromRelative(f.git?.root ?? f.folder.uri, finding.file);
@@ -912,7 +915,8 @@ export class Controller implements vscode.Disposable {
     );
     if (!r.ok && r.failure.kind === "cancelled") return;
     if (!r.ok && r.failure.kind === "signed_out") void this.onSessionsChanged();
-    const c = fixCheckOf(finding, r, finding.file);
+    const late = this.api !== api || this.sessionId !== session;
+    const c = late ? { kind: "not_checked" as const, why: LATE_ANSWER } : fixCheckOf(finding, r, finding.file);
     // The file's findings become what the check read, unless it says nothing of this finding (a secret may hide it there).
     const read = c.kind !== "not_checked" && r.ok && "data" in r ? r.data.files.find((x) => x.path === finding.file && x.scanned) : undefined;
     if (read) await f.repo.applyPreview([{ path: read.path, cached: read.cached, findings: read.findings, content }]);
@@ -929,6 +933,8 @@ export class Controller implements vscode.Disposable {
   async checkForAgent(paths: readonly string[], token: vscode.CancellationToken): Promise<string> {
     if (!vscode.workspace.isTrusted) return "Not checked: the workspace is not trusted.";
     const api = this.api;
+    const session = this.sessionId;
+    const late = () => this.api !== api || this.sessionId !== session;
     if (!api || !this.signedIn) return "Not checked: sign in to Valystrum in the editor first.";
     if (paths.length === 0) return "Not checked: give at least one path of a file in the workspace.";
     if (paths.length > AGENT_CHECKS.maxPaths) return `Not checked: at most ${AGENT_CHECKS.maxPaths} paths in one check.`;
@@ -955,6 +961,13 @@ export class Controller implements vscode.Disposable {
         const byName = skipReason(hit.rel, this.settings.excludedFolders, () => "x");
         if (byName) { file.why = SKIP_WHY[byName]; continue; }
         const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
+        // Before anything is read: the size on disk, and that the path is the file's own (never read a secret by another name).
+        let size: number;
+        try { size = (await vscode.workspace.fs.stat(uri)).size; } catch { file.why = "the editor could not read it"; continue; }
+        const other = await otherPath(hit.f.git?.root ?? hit.f.folder.uri, uri, hit.rel);
+        if (other) { file.why = other; continue; }
+        // Read from disk, a file over the limit is not read at all (3 bytes: a byte order mark is not sent).
+        if ((!open || open.isDirty) && size > LIMITS.fileBytes + 3) { file.why = SKIP_WHY.too_large; continue; }
         let text: string;
         try { text = await savedText(open, async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(uri))); } catch { file.why = "the editor could not read it"; continue; }
         const skip = await this.skip(hit.f, uri, hit.rel, () => text);
@@ -967,6 +980,7 @@ export class Controller implements vscode.Disposable {
         const target = f.repo.target;
         const r = target ? await api.scan({ repo: target.repo, ...(target.branch ? { branch: target.branch } : {}), files: list.map((x) => ({ path: x.file.path, content: x.content })) }, ac.signal) : null;
         if (r && !r.ok && r.failure.kind === "signed_out") void this.onSessionsChanged();
+        if (late()) return `Not checked: ${LATE_ANSWER}`;
         const answered: Parameters<RepoController["applyPreview"]>[0] = [];
         for (const { file, content } of list) {
           const got = r?.ok && "data" in r ? r.data.files.find((x) => x.path === file.path && x.scanned) : undefined;
@@ -981,7 +995,10 @@ export class Controller implements vscode.Disposable {
         }
         if (answered.length) await f.repo.applyPreview(answered);
       }
+      // A file written a moment ago may not be in the list of changes yet: it is read again before the verdict.
+      for (const f of touched) { if (f.git) await refreshStatus(f.git.root); f.changes.markStale(); }
       await this.renderNow();
+      if (late()) return `Not checked: ${LATE_ANSWER}`;
       return agentAnswer(files, supports(api, "gate") ? this.agentVerdict(touched) : null);
     } finally {
       cancel.dispose();
@@ -1125,10 +1142,12 @@ export class Controller implements vscode.Disposable {
    * Why this file is not sent (its kind, and the end of a sentence), or null. Names and sizes first; the file's text is
    * read only after those pass. Every send and the gate's verdict ask this, so they agree.
    */
-  private async skip(f: FolderState, uri: vscode.Uri, rel: string, read: () => string): Promise<{ kind: Skip | "repository"; why: string } | null> {
+  private async skip(f: FolderState, uri: vscode.Uri, rel: string, read: () => string): Promise<{ kind: Skip | "repository" | "other_path"; why: string } | null> {
     const kind = skipReason(rel, this.settings.excludedFolders, read);
     if (kind) return { kind, why: SKIP_WHY[kind] };
     const root = f.git?.root ?? f.folder.uri;
+    const other = await otherPath(root, uri, rel);
+    if (other) return { kind: "other_path", why: other };
     if (await inNestedRepository(rel, this.hasGit(f))) return { kind: "repository", why: "it belongs to another git repository inside this folder" };
     const ignored = await isIgnored(uri, root);
     if (f.gitUnknown !== (ignored === "unknown")) { f.gitUnknown = ignored === "unknown"; this.changed(); }
@@ -1290,12 +1309,17 @@ export class Controller implements vscode.Disposable {
     const refs = await this.refsOf(doc.uri, text);
     const unread = linesNotRead(text);
     // With changed lines only, a vulnerable package is marked on a line the branch changed; a malicious one everywhere.
+    // Only where the platform keeps a malware report's MAL- id: an older one may file it under its CVE, and so does not
+    // list "controls" (both came in the same platform version).
     const git = at.f.git;
-    const onlyChanged = this.settings.showOnlyChangedLines && git !== null;
+    const onlyChanged = this.settings.showOnlyChangedLines && git !== null && this.api !== null && supports(this.api, "controls");
     if (onlyChanged) {
       await at.f.changes.update(git.root, git.remoteName, at.f.repo.data?.repository.defaultBranch ?? null);
-      await at.f.changes.read(git.root, at.rel, false, `v${doc.version}`, () => Promise.resolve(text));
+      // Compared with the merge base whatever the list says: the editor's git may not have seen this save yet.
+      await at.f.changes.read(git.root, at.rel, true, textHash(text), () => Promise.resolve(text));
     }
+    // Taken at once: a render meanwhile may read this file's lines again for its findings.
+    const onChanged = new Set(refs.filter((r) => at.f.changes.isChanged({ file: at.rel, line: r.line + 1, endLine: null })));
     // Reading the lock file takes a moment: a newer check or a new server address may have come in between.
     if (ac.signal.aborted || !this.packages) return;
     if (refs.length === 0 && unread === 0) { this.packageDiagnostics.delete(doc.uri); return; }
@@ -1308,7 +1332,7 @@ export class Controller implements vscode.Disposable {
     for (const r of refs) {
       const range = new vscode.Range(r.line, r.start, r.line, r.end);
       const bad = result.findings.find((x) => x.ref === r);
-      if (bad && !packageShown(bad.advisories, onlyChanged, at.f.changes.isChanged({ file: at.rel, line: r.line + 1, endLine: null }))) hidden++;
+      if (bad && !packageShown(bad.advisories, onlyChanged, onChanged.has(r))) hidden++;
       else if (bad) {
         const message = packageMessage(r.name, r.version, bad.advisories);
         const text = r.declared ? `${message}. ${r.version} is what package-lock.json installs for ${r.declared}; after a change here, run npm install.` : message;
@@ -1457,6 +1481,7 @@ export class Controller implements vscode.Disposable {
       panel: () => this.tree,
       gateItem: () => this.status.gate,
       resetAgentBudget: () => { this.agentBudget = new AgentBudget(); },
+      recommendationCommands: () => this.advicePanel?.panel.webview.options.enableCommandUris,
       /** What this extension keeps in its own secret storage: since the sign-in part, never a session. */
       ownSession: () => this.context.secrets.get(LEGACY_SESSION_KEY),
       /** A test run refuses the editor's consent dialog: the test hands the sign-in part's own answer in its place. */

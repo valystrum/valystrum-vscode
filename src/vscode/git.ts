@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { promises as fsp } from "node:fs";
+import { relative, sep } from "node:path";
 import { ignoreAnswer, sameFolder, type IgnoreAnswer } from "../core/paths.ts";
 import { branchChanges, isBranchName, type FileChange } from "../core/changed-lines.ts";
 import { chooseRemote, isCommitId, parseGitConfig, parseHead } from "../core/repo.ts";
@@ -74,6 +75,18 @@ export function relativeTo(root: vscode.Uri, file: vscode.Uri): string | null {
 
 export const fromRelative = (root: vscode.Uri, rel: string): vscode.Uri => vscode.Uri.joinPath(root, ...rel.split("/"));
 
+/**
+ * Why `rel` is not the file's own path under `root`, as the end of a sentence, or null when it is. A link (or junction), a
+ * Windows short name or another letter case reads another file than the one the checks on the words of the path judged,
+ * so the real path of the file under the real path of the root has to read the same. What cannot be resolved is refused.
+ */
+export async function otherPath(root: vscode.Uri, file: vscode.Uri, rel: string): Promise<string | null> {
+  try {
+    const real = relative(await fsp.realpath(root.fsPath), await fsp.realpath(file.fsPath)).split(sep).join("/");
+    return real === rel ? null : "it is reached through a link, or by another spelling of its name";
+  } catch { return "its real place on disk could not be read"; }
+}
+
 // ── The editor's own git extension, for what only it knows (ignored files, changed files) ────────────────────────
 
 interface GitChange { uri: vscode.Uri; originalUri?: vscode.Uri; status?: number }
@@ -81,6 +94,7 @@ interface GitRepository {
   rootUri: vscode.Uri;
   state: { workingTreeChanges: GitChange[]; indexChanges: GitChange[]; untrackedChanges?: GitChange[]; onDidChange?: vscode.Event<void> };
   checkIgnore?(paths: string[]): Promise<Set<string>>;
+  status?(): Promise<void>;
   show?(ref: string, path: string): Promise<string>;
   getMergeBase?(ref1: string, ref2: string): Promise<string | undefined>;
   diffWith?(ref: string): Promise<GitChange[]>;
@@ -105,6 +119,11 @@ export async function isIgnored(file: vscode.Uri, root: vscode.Uri): Promise<Ign
     const repo = (await gitApi())?.getRepository(file);
     return await ignoreAnswer(repo && { root: repo.rootUri.fsPath, checkIgnore: repo.checkIgnore?.bind(repo) }, root.fsPath, file.fsPath, realPath);
   } catch { return "unknown"; }
+}
+
+/** git reads its status again: an untracked file written a moment ago is in its list only after that. */
+export async function refreshStatus(root: vscode.Uri): Promise<void> {
+  try { await (await gitApi())?.getRepository(root)?.status?.(); } catch { /* the list it has is used */ }
 }
 
 /** A file's text in a commit of the repository at `root`; null when the editor's git cannot say (no such commit here). */

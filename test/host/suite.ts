@@ -42,6 +42,8 @@ type TestApi = {
   gateItem(): { text: string; tooltip: string | vscode.MarkdownString | undefined };
   /** A fresh budget for the agent tool's checks, so each test starts from none. */
   resetAgentBudget(): void;
+  /** The commands the How to fix page may run now. */
+  recommendationCommands(): unknown;
 };
 /** A node of the side panel, as the tree hands it out. */
 type Node = { t: string; severity?: string; label?: string; finding?: Found };
@@ -732,6 +734,8 @@ test("with changed lines only, a vulnerable package on an unchanged line is not 
   ], unanswered: [] } });
   const marks = () => diags("shop/requirements.txt", "Valystrum packages");
   try {
+    await control("config", { features: [...ALL_FEATURES, "controls"] });
+    await vscode.commands.executeCommand("valystrum.refresh");
     await cfg().update("showOnlyChangedLines", true, vscode.ConfigurationTarget.Global);
     // shop/requirements.txt is committed and unchanged on this branch.
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file("shop/requirements.txt")));
@@ -743,6 +747,58 @@ test("with changed lines only, a vulnerable package on an unchanged line is not 
     assert.ok(d.some((x) => x.message === "One vulnerable package on a line your branch did not change is not marked. The setting Show only changed lines shows them all."), JSON.stringify(d.map((x) => x.message)));
     await cfg().update("showOnlyChangedLines", false, vscode.ConfigurationTarget.Global);
     await waitFor("every package marked again", () => marks().some((x) => x.message.includes("old-pkg")) && !marks().some((x) => /not marked/.test(x.message)));
+  } finally {
+    await cfg().update("showOnlyChangedLines", false, vscode.ConfigurationTarget.Global);
+    await control("config", { features: ALL_FEATURES });
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+  }
+});
+
+test("a vulnerable dependency added to an unchanged manifest is underlined as soon as it is saved", async () => {
+  const cfg = () => vscode.workspace.getConfiguration("valystrum");
+  const path = join(FIXTURE, "shop", "requirements.txt");
+  const original = await fsp.readFile(path, "utf8");
+  const adv = { id: "GHSA-dddd-eeee-ffff", severity: "high", fixedVersion: "", summary: "x", kev: null, epss: null };
+  await control("config", { features: [...ALL_FEATURES, "controls"], packages: { vulnerable: [{ ecosystem: "PyPI", name: "added-pkg", version: "3.0.0", advisories: [adv] }], unanswered: [] } });
+  const marks = () => diags("shop/requirements.txt", "Valystrum packages");
+  try {
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await cfg().update("showOnlyChangedLines", true, vscode.ConfigurationTarget.Global);
+    await vscode.commands.executeCommand("git.refresh");
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(path));
+    const editor = await vscode.window.showTextDocument(doc);
+    // The check of the unchanged file has read the change list, which does not name it.
+    await new Promise((r) => setTimeout(r, 1500));
+    await editor.edit((e) => e.insert(new vscode.Position(doc.lineCount - 1, 0), "added-pkg==3.0.0\n"));
+    await doc.save();
+    const d = await waitFor("the added package underlined", () => marks().find((x) => x.message.includes("added-pkg"))).catch((e) => {
+      throw new Error(`${e.message}: ${JSON.stringify(marks().map((x) => x.message))}`);
+    });
+    assert.equal(d.range.start.line, 2);
+  } finally {
+    await fsp.writeFile(path, original);
+    await cfg().update("showOnlyChangedLines", false, vscode.ConfigurationTarget.Global);
+    await control("config", { features: ALL_FEATURES });
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+  }
+});
+
+test("with a Valystrum that may file a malware report under its CVE (no controls read), every vulnerable package is underlined", async () => {
+  const cfg = () => vscode.workspace.getConfiguration("valystrum");
+  const adv = { id: "CVE-2026-9999", severity: "critical", fixedVersion: "", summary: "x", kev: null, epss: null };
+  await control("config", { packages: { vulnerable: [{ ecosystem: "PyPI", name: "evil-pkg", version: "1.0.0", advisories: [adv] }, { ecosystem: "PyPI", name: "old-pkg", version: "2.0.0", advisories: [adv] }], unanswered: [] } });
+  const marks = () => diags("shop/requirements.txt", "Valystrum packages");
+  try {
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file("shop/requirements.txt")));
+    await waitFor("both marked with every line shown", () => marks().some((x) => x.message.includes("old-pkg")) && marks().some((x) => x.message.includes("evil-pkg")));
+    // The open manifest is checked again when the setting changes; answers are remembered for hours, so it is quick.
+    await cfg().update("showOnlyChangedLines", true, vscode.ConfigurationTarget.Global);
+    await new Promise((r) => setTimeout(r, 1500));
+    for (const name of ["evil-pkg", "old-pkg"]) assert.ok(marks().some((x) => x.message.includes(name)), `${name}: ${JSON.stringify(marks().map((x) => x.message))}`);
+    assert.ok(!marks().some((x) => /not marked/.test(x.message)), JSON.stringify(marks().map((x) => x.message)));
   } finally {
     await cfg().update("showOnlyChangedLines", false, vscode.ConfigurationTarget.Global);
     await vscode.commands.executeCommand("workbench.action.closeAllEditors");
@@ -1083,6 +1139,17 @@ test("thumbs-down: the How to fix panel offers it", () => withFeedback(async () 
   assert.deepEqual((await feedbackSent()).at(-1), { rule: SQLI, reason: "advice_unclear" }, "the rule of the finding the panel shows");
 }));
 
+test("a reused How to fix page can run the thumbs-down it now links to", async () => {
+  await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+  await vscode.commands.executeCommand("valystrum.howToFix", { finding: sqliOfA() });
+  assert.deepEqual(api.recommendationCommands(), ["valystrum.fixWithAssistant"], "opened by a Valystrum without feedback");
+  await withFeedback(async () => {
+    await vscode.commands.executeCommand("valystrum.howToFix", { finding: sqliOfA() });
+    assert.deepEqual(api.recommendationCommands(), ["valystrum.fixWithAssistant", "valystrum.thumbsDown"]);
+  });
+  await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+});
+
 const AGENT_FILE = "src/agent.ts";
 const AGENT_TEXT = "export const x = 1;\neval(agentInput);\n";
 const agentEval = { kind: "sast", ruleId: "SAST-agent-eval", title: "Dynamic code", message: "eval of input", severity: "high", line: 2, endLine: 2, column: null, endColumn: null, cwe: null, fix: "", suppressed: false, finding: null };
@@ -1168,6 +1235,94 @@ test("the agent tool: a path outside the workspace is not sent", () => withAgent
   }
 }));
 
+const OTHER_PATH = "it is reached through a link, or by another spelling of its name";
+const exists = (p: string) => fsp.stat(p).then(() => true, () => false);
+/** A folder outside the workspace with a file in it, linked into it (a junction on Windows, which needs no rights). */
+async function withLinks(fn: (paths: string[]) => Promise<void>): Promise<void> {
+  const outside = await fsp.mkdtemp(join(tmpdir(), "valystrum-linked-"));
+  await fsp.writeFile(join(outside, "far.ts"), "eval(farAway_51c0);\n");
+  const linked = join(FIXTURE, "linked");
+  const fileLink = join(FIXTURE, "src", "filelink.ts");
+  await fsp.symlink(outside, linked, "junction");
+  const paths = ["linked/far.ts"];
+  // A link to a file needs a right Windows does not give by default.
+  if (await fsp.symlink(join(outside, "far.ts"), fileLink, "file").then(() => true, () => false)) paths.push("src/filelink.ts");
+  else console.log("       (no file link on this machine: not permitted)");
+  try { await fn(paths); } finally {
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+    await fsp.rm(fileLink, { force: true });
+    await fsp.rm(linked, { recursive: true, force: true });
+    await fsp.rm(outside, { recursive: true, force: true });
+  }
+}
+
+test("the agent tool: a short name, another letter case or a link sends nothing a save would not", () => withAgent({}, async () => {
+  await fsp.writeFile(join(FIXTURE, ".env.yml"), "token: SHORTNAME_77aa\n");
+  await fsp.mkdir(join(FIXTURE, "node_modules", "excluded"), { recursive: true });
+  await fsp.writeFile(join(FIXTURE, "node_modules", "excluded", "x.ts"), "eval(excluded_90bd);\n");
+  try {
+    await withLinks(async (links) => {
+      const others = [...links];
+      // Windows' 8.3 names (where the drive keeps them), and another letter case where the file system ignores case.
+      for (const p of ["ENV~1.YML", "src/IGNORE~1.TS", "NODE_MODULES/excluded/x.ts"]) {
+        if (await exists(join(FIXTURE, ...p.split("/")))) others.push(p); else console.log(`       (no such spelling on this machine: ${p})`);
+      }
+      if (process.platform === "win32") assert.ok(others.includes("NODE_MODULES/excluded/x.ts"), "Windows ignores case");
+      const before = (await calls("/api/ide/scan")).length;
+      for (let i = 0; i < others.length; i += 5) {
+        const batch = others.slice(i, i + 5);
+        const answer = await agentCheck(batch);
+        for (const p of batch) assert.ok(answer.includes(`${p}: not sent: ${OTHER_PATH}\n`), `${p}\n${answer}`);
+      }
+      assert.equal((await calls("/api/ide/scan")).length, before, "no request");
+    });
+  } finally {
+    await fsp.rm(join(FIXTURE, ".env.yml"), { force: true });
+    await fsp.rm(join(FIXTURE, "node_modules"), { recursive: true, force: true });
+  }
+}));
+
+test("a file reached through a link is not sent by a save, Scan this file or Scan changed files", () => withLinks(async (links) => {
+  const before = (await log()).length;
+  for (const rel of links) {
+    const doc = await vscode.workspace.openTextDocument(file(rel));
+    const editor = await vscode.window.showTextDocument(doc);
+    await editor.edit((e) => e.insert(new vscode.Position(0, 0), "// saved through a link\n"));
+    await doc.save();
+    await vscode.commands.executeCommand("valystrum.scanFile");
+  }
+  await vscode.commands.executeCommand("git.refresh");
+  await vscode.commands.executeCommand("valystrum.scanChanged");
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.ok(!JSON.stringify((await log()).slice(before)).includes("farAway_51c0"), "nothing of the linked file left");
+}));
+
+test("the agent tool refuses a file over the size limit from its size, without reading it", () => withAgent({}, async () => {
+  const big = join(FIXTURE, "src", "big.ts");
+  // All zero bytes: read, it would be refused as not a text file.
+  await fsp.writeFile(big, Buffer.alloc(600_000));
+  try {
+    assert.match(await agentCheck(["src/big.ts"]), /^src\/big\.ts: not sent: it is over 512,000 bytes\n/);
+  } finally {
+    await fsp.rm(big, { force: true });
+  }
+}));
+
+test("the agent tool: a new file git has not listed yet counts for the verdict", () => withAgent({ gate: { block: ["critical"], source: "organisation", mode: "block" } }, async () => {
+  const fresh = join(FIXTURE, "src", "fresh.ts");
+  await control("config", { scanFindings: { "src/fresh.ts": [{ ...agentEval, severity: "critical" }] } });
+  try {
+    await vscode.commands.executeCommand("valystrum.refresh");
+    await waitFor("a verdict that is not blocked", () => api.folders()[0]!.verdict && api.folders()[0]!.verdict!.kind !== "blocked");
+    await fsp.writeFile(fresh, AGENT_TEXT);
+    const answer = await agentCheck(["src/fresh.ts"]);
+    assert.match(answer, /\nMerge gate: blocked\. /, answer);
+  } finally {
+    await control("config", { gate: { block: ["critical", "high"], source: "organisation", mode: "block" } });
+    await fsp.rm(fresh, { force: true });
+  }
+}));
+
 test("a remote with a password or token in its address is never sent, and the folder says what to fix", async () => {
   const cfg = join(FIXTURE, ".git", "config");
   const original = await fsp.readFile(cfg, "utf8");
@@ -1210,6 +1365,42 @@ test("signing in again without signing out ends the previous connection on the s
   assert.ok(api.controller.signedIn);
   assert.equal(await api.ownSession(), undefined);
 });
+
+const LATE = "You signed out or changed account while it ran, so its answer was dropped.";
+
+test("Check the fix: an answer that comes after another sign-in is dropped", async () => {
+  const fromCheck = () => diags("src/a.ts").filter((d) => d.message.includes("checked from your saved file"));
+  // Not right on top of the sign-in before: the test run's in-memory secret storage can then still answer the old session.
+  await new Promise((r) => setTimeout(r, 3000));
+  await control("config", { scanFindings: A_SCAN, scanDelayMs: 4000 });
+  try {
+    const finding = await waitFor("the finding", () => sqliOfA());
+    const before = (await calls("/api/ide/scan")).length;
+    const grants = ((await control("grants")) as unknown[]).length;
+    const said = checkFix(finding);
+    await waitFor("the check under way", async () => (await calls("/api/ide/scan")).length > before);
+    await vscode.commands.executeCommand("valystrum.signIn");
+    await waitFor("a new grant", async () => ((await control("grants")) as unknown[]).length > grants);
+    assert.match((await said)!, new RegExp(`^Not checked, .*${LATE}`));
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepEqual(fromCheck().map((d) => d.message), [], "the late findings are not applied");
+  } finally {
+    await control("config", { scanDelayMs: 0 });
+  }
+});
+
+test("the agent tool: an answer that comes after sign-out is dropped", () => withAgent({ scanDelayMs: 4000 }, async () => {
+  const before = (await calls("/api/ide/scan")).length;
+  const answer = agentCheck([AGENT_FILE]);
+  await waitFor("the check under way", async () => (await calls("/api/ide/scan")).length > before);
+  await vscode.commands.executeCommand("valystrum.signOut");
+  await waitFor("being signed out", () => !api.controller.signedIn);
+  assert.equal(await answer, `Not checked: ${LATE}`);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.deepEqual(diags(AGENT_FILE).map((d) => d.message), [], "nothing came back after sign-out");
+  await vscode.commands.executeCommand("valystrum.signIn");
+  await waitFor("signed in again", () => api.controller.signedIn);
+}));
 
 test("signing out ends the grant on the server and forgets everything", async () => {
   await vscode.commands.executeCommand("valystrum.signOut");

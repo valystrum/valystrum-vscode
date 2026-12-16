@@ -125,6 +125,13 @@ describe("re-anchoring by a preview scan", () => {
     assert.equal(lineSpan(["a", "b", "c"], 3, 4), undefined);
     assert.equal(lineSpan(["a"], 0, null), undefined);
   });
+  it("keeps the deadline and the decision of the CI finding with the same register row when no line pairs them (a secret)", () => {
+    const held = { ...ci[0]!, kind: "secret" as const, ruleId: "secret.aws", register: { ...ci[0]!.register!, id: "s1", status: "accepted_risk", reason: "Test key", reviewAt: "2027-03-01T00:00:00Z", deadline: "2026-12-17T00:00:00Z", overdue: true } };
+    const answer = (status: string) => previewFindings({ path: "src/a.ts", findings: [p({ kind: "secret", ruleId: "SECRET-aws", finding: { id: "s1", number: 3, status, url: "u" } })], text: file(20, {}) }, 1, false, [held], null)[0]!.register!;
+    assert.deepEqual(answer("accepted_risk"), { id: "s1", number: 3, status: "accepted_risk", reason: "Test key", reviewAt: "2027-03-01T00:00:00Z", deadline: "2026-12-17T00:00:00Z", overdue: true, url: "u" });
+    // Reopened since CI's read: the old decision's reason and review date are not said of it.
+    assert.deepEqual(answer("open"), { id: "s1", number: 3, status: "open", reason: "", reviewAt: null, deadline: "2026-12-17T00:00:00Z", overdue: true, url: "u" });
+  });
   it("matches only the same rule", () => {
     const [m] = previewFindings({ path: "src/a.ts", findings: [p({ ruleId: "other", line: 10 })], text: file(20, { 10: SQL }) }, 1, false, [accepted(10, "f7")], null, earlierOf(file(20, { 10: SQL })));
     assert.equal(m!.register, null);

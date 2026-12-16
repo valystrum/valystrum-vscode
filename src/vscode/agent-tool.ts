@@ -9,6 +9,8 @@ import type { Controller } from "./controller.ts";
 export const AGENT_TOOL = "valystrum_check_changes";
 
 export function registerAgentTool(c: Controller): vscode.Disposable {
+  // An editor without the language model tools API still activates, without the tool.
+  if (typeof vscode.lm?.registerTool !== "function") return new vscode.Disposable(() => {});
   return vscode.lm.registerTool<{ paths: string[] }>(AGENT_TOOL, {
     async invoke(options, token) {
       // The editor checks the input against the declared schema; what reaches here is still taken as untrusted.

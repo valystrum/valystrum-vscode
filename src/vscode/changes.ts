@@ -21,6 +21,7 @@ export class FolderChanges {
   private generation = 0;
   private readonly baseTexts = new Map<string, Promise<string | null>>();
   private readonly lineSets = new Map<string, { key: string; lines: ChangedLines }>();
+  private reading: Promise<void> = Promise.resolve();
 
   /** Which list is current: a closed file's text read for an older one may have changed since. */
   get listGeneration(): number { return this.generation; }
@@ -28,12 +29,18 @@ export class FolderChanges {
   /** Something changed in git (a commit, a checkout, a save): the list is read again before the next use. */
   markStale(): void { this.stale = true; }
 
-  /** Reads the list when it is stale or asked for another repository or default branch. */
-  async update(root: vscode.Uri, remoteName: string | null, defaultBranch: string | null): Promise<void> {
+  /** Reads the list when it is stale or asked for another repository or default branch; a read under way is waited for. */
+  update(root: vscode.Uri, remoteName: string | null, defaultBranch: string | null): Promise<void> {
     const key = `${root.toString()}\n${remoteName ?? ""}\n${defaultBranch ?? ""}`;
-    if (!this.stale && key === this.readFor) return;
-    this.stale = false;
-    this.readFor = key;
+    if (this.stale || key !== this.readFor) {
+      this.stale = false;
+      this.readFor = key;
+      this.reading = this.load(root, remoteName, defaultBranch);
+    }
+    return this.reading;
+  }
+
+  private async load(root: vscode.Uri, remoteName: string | null, defaultBranch: string | null): Promise<void> {
     this.generation++;
     if (!defaultBranch) { this.clear("Valystrum has not said which branch is the default yet"); return; }
     const r = await branchDiff(root, remoteName, defaultBranch);
@@ -56,13 +63,15 @@ export class FolderChanges {
   /**
    * Works out the changed lines of `rel` for its text now (`text`, with `version` naming it: an open document's version).
    * A file the list does not name is unchanged, unless a saved copy of it was checked (`checked`): then it is compared all
-   * the same, since git may hide an untracked file. A file not at the merge base is new: every line counts. `ci` is the
-   * commit CI scanned when the file's findings are CI's (null when git cannot be asked for it), undefined when they are of
+   * the same, since git may hide an untracked file or not have seen the save yet. A file not at the merge base is new:
+   * every line counts. `ci` is the commit CI scanned when the file's findings are CI's (null when git cannot be asked for it), undefined when they are of
    * the editor's own check: CI's line numbers count only while the file is still CI's text (core/changed-lines.ts).
    */
   async read(root: vscode.Uri, rel: string, checked: boolean, version: string | null, text: () => Promise<string | null>, ci?: string | null): Promise<void> {
     if (this.problem || !this.base) return;
-    const change = this.files.get(rel) ?? (checked ? { kind: "modified" as const, from: rel } : null);
+    const listed = this.files.get(rel);
+    // A checked file is there now, whatever an older list says of a deletion.
+    const change = listed && !(checked && listed.kind === "deleted") ? listed : checked ? { kind: "modified" as const, from: rel } : null;
     if (!change || change.kind === "deleted") { this.lineSets.delete(rel); return; }
     const key = `${this.base}\n${change.kind === "added" ? "" : change.from}\n${version ?? `g${this.generation}`}\n${ci === undefined ? "-" : ci ?? "?"}`;
     if (this.lineSets.get(rel)?.key === key) return;
