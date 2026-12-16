@@ -691,6 +691,12 @@ test("with the gate: only findings on changed lines are shown, and the verdict j
     await vscode.commands.executeCommand("valystrum.refresh");
     await waitFor("no gate set", () => api.folders()[0]!.verdict?.kind === "no_gate");
 
+    // An answer this version does not understand (a severity word outside the four): not checked, and no rule kept.
+    await control("config", { gate: { block: ["urgent"], source: "organisation", mode: "block" }, pipelineConnected: true });
+    await vscode.commands.executeCommand("valystrum.refresh");
+    const odd = await waitFor("not checked, not understood", () => { const v = api.folders()[0]!.verdict; return v?.kind === "not_checked" ? v : undefined; });
+    assert.match(odd.why ?? "", /could not be used.*does not understand/);
+
     await cfg().update("showOnlyChangedLines", false, vscode.ConfigurationTarget.Global);
     await waitFor("every finding shown again", () => diags("src/a.ts").length >= 1 && diags("src/b.ts").length >= 1);
   } finally {
