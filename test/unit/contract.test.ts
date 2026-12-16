@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   ERROR_STATUS, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, IDE_BETA, IDE_PRIVACY, LIMITS, SPEAKS, TIMEOUT_MS,
-  adviceData, aiInventoryData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, gateData, IDE_FEATURES, packagesData, scanData, sessionData,
+  FEEDBACK_REASONS, adviceData, aiInventoryData, controlsData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, feedbackData, findingsData, gateData, IDE_FEATURES, packagesData, scanData, sessionData,
 } from "../../src/core/contract.ts";
 import { propertyNames, ShapeError } from "../../src/core/validate.ts";
 import { sample, schemaProperties } from "./helpers.ts";
@@ -29,7 +29,7 @@ describe("the pinned platform contract", () => {
     const stable = (v: unknown): string => Array.isArray(v) ? `[${v.map(stable).join(",")}]`
       : v && typeof v === "object" ? `{${Object.entries(v as Record<string, unknown>).filter(([, x]) => x !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => `${JSON.stringify(k)}:${stable(x)}`).join(",")}}`
         : JSON.stringify(v);
-    assert.equal(createHash("sha256").update(stable(pinned)).digest("hex"), "5ed1a62f1eac673afa3ce6e800650b0799fb7041e2fff28488f418b68c33aaaa");
+    assert.equal(createHash("sha256").update(stable(pinned)).digest("hex"), "6d0565ed6e0c21c0817f95f4647631df8f90af7d31e23744573d96cafe7bdddd");
   });
 
   it("is version 1, the version this extension speaks, and its version header names are the ones the platform defines", () => {
@@ -59,6 +59,8 @@ describe("the pinned platform contract", () => {
     assert.equal(LIMITS.reasonChars, l["reasonChars"]);
     assert.equal(LIMITS.aiInventoryRows, l["aiInventoryRows"]);
     assert.equal(LIMITS.cryptoInventoryRows, l["cryptoInventoryRows"]);
+    assert.equal(LIMITS.feedbackNoteChars, l["feedbackNoteChars"]);
+    assert.equal(LIMITS.perDay.feedbackPerPerson, (l["perDay"] as unknown as Record<string, number>)["feedbackPerPerson"]);
     const pm = l["perMinute"] as unknown as Record<string, number>;
     assert.equal(LIMITS.perMinute.filesPerPerson, pm["filesPerPerson"]);
     assert.equal(LIMITS.perMinute.packageChecksPerPerson, pm["packageChecksPerPerson"]);
@@ -71,7 +73,7 @@ describe("the pinned platform contract", () => {
     assert.equal(TIMEOUT_MS.read, 5_000);
   });
 
-  const endpoints: Array<[string, string, typeof findingsData | typeof scanData | typeof packagesData | typeof sessionData | typeof exceptionsData | typeof exceptionData | typeof explainData | typeof aiInventoryData | typeof cryptoInventoryData | typeof adviceData | typeof gateData]> = [
+  const endpoints: Array<[string, string, typeof findingsData | typeof scanData | typeof packagesData | typeof sessionData | typeof exceptionsData | typeof exceptionData | typeof explainData | typeof aiInventoryData | typeof cryptoInventoryData | typeof adviceData | typeof gateData | typeof controlsData]> = [
     ["GET /api/ide/session", "session", sessionData],
     ["GET /api/ide/exception-requests", "exception requests (the list)", exceptionsData],
     ["POST /api/ide/exception-requests", "exception requests (a request)", exceptionData],
@@ -83,6 +85,7 @@ describe("the pinned platform contract", () => {
     ["GET /api/ide/crypto-inventory", "cryptography inventory", cryptoInventoryData],
     ["GET /api/ide/advice", "advice", adviceData],
     ["GET /api/ide/gate", "gate", gateData],
+    ["GET /api/ide/controls", "controls", controlsData],
   ];
 
   for (const [key, label, validator] of endpoints) {
@@ -106,6 +109,16 @@ describe("the pinned platform contract", () => {
       });
     });
   }
+
+  it("takes feedback as a rule, a reason and a note, nothing else, and answers nothing", () => {
+    const e = pinned.endpoints["POST /api/ide/feedback"]!;
+    assert.deepEqual(Object.keys(e.body!["properties"] as object).sort(), ["note", "reason", "rule"]);
+    assert.deepEqual((e.body!["required"] as string[]).sort(), ["reason", "rule"]);
+    assert.equal(e.body!["additionalProperties"], false, "no field for code or a file");
+    assert.deepEqual([...FEEDBACK_REASONS], (e.body!["properties"] as Record<string, { enum: string[] }>)["reason"]!.enum);
+    assert.deepEqual([...propertyNames(feedbackData)], [...schemaProperties(e.data)]);
+    feedbackData(sample(e.data, true), "data");
+  });
 
   it("builds request bodies the platform's request schemas take", () => {
     const scanBody = pinned.endpoints["POST /api/ide/scan"]!.body!;

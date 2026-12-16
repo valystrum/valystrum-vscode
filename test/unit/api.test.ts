@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { IdeApi, UPDATE_SENTENCE, normaliseBaseUrl, type ApiResult } from "../../src/core/api.ts";
 import { HttpFailure } from "../../src/core/http.ts";
 import { SessionManager, type StoredSession } from "../../src/core/session.ts";
+import { supports } from "../../src/core/phase2.ts";
 import { TIMEOUT_MS } from "../../src/core/contract.ts";
 import { mockHttp, ok, refusal, reply } from "./helpers.ts";
 
@@ -357,5 +358,53 @@ describe("the platform of v0.56.0: the session, the remote, the requests to clos
   it("a 400 for a remote the platform cannot read is the request's fault, not the door's", async () => {
     const t = setup(() => refusal(400, "invalid_request", "remote is not the address of a git repository: use the https or ssh address of the remote."));
     assert.equal(failure(await t.api.findings({ remote: "https://x.test/a/b" }, null, undefined)).kind, "invalid");
+  });
+});
+
+describe("controls and feedback (platform v0.62.0)", () => {
+  const org = { id: "o", slug: "s", name: "n" };
+
+  it("are asked only when the session lists them", async () => {
+    const at = async (features: string[] | undefined) => {
+      const t = setup(() => ok({ organisation: org, ...(features ? { features } : {}) }));
+      await t.api.session();
+      return [supports(t.api, "controls"), supports(t.api, "feedback")];
+    };
+    assert.deepEqual(await at(["gate", "controls", "feedback"]), [true, true]);
+    assert.deepEqual(await at(["gate"]), [false, false]);
+    assert.deepEqual(await at(undefined), [false, false], "an older Valystrum sends no list: never probed");
+  });
+
+  it("reads the controls table with no parameter, under the read timeout", async () => {
+    const t = setup(() => ok({ rows: [] }));
+    assert.deepEqual(await t.api.controls(), { ok: true, data: { rows: [] }, etag: undefined });
+    assert.equal(t.http.calls[0]!.url, `${BASE}/api/ide/controls`);
+    assert.equal(t.http.calls[0]!.timeoutMs, TIMEOUT_MS.read);
+  });
+
+  it("sends a note as rule, reason and note, nothing else", async () => {
+    const t = setup(() => ok({}));
+    const r = await t.api.feedback({ rule: "SAST-eval", reason: "advice_unclear", note: "Which call?" });
+    assert.equal(r.ok, true);
+    const req = t.http.calls[0]!;
+    assert.equal(req.method, "POST");
+    assert.equal(req.url, `${BASE}/api/ide/feedback`);
+    assert.equal(req.timeoutMs, TIMEOUT_MS.write);
+    assert.deepEqual(JSON.parse(req.body as string), { rule: "SAST-eval", reason: "advice_unclear", note: "Which call?" });
+  });
+
+  it("gives the server's sentence for a note that holds a secret, as a fault of the request", async () => {
+    const t = setup(() => refusal(422, "secret_in_note", "This note looks like it holds a secret."));
+    const f = failure(await t.api.feedback({ rule: "r", reason: "other" }));
+    assert.deepEqual([f.kind, f.code, f.message], ["invalid", "secret_in_note", "This note looks like it holds a secret."]);
+    assert.equal(t.api.unavailable.size, 0, "the feature stays on");
+  });
+
+  it("switches off the one feature an older Valystrum answers no route for", async () => {
+    const t = setup(() => reply(404, ""));
+    assert.equal(failure(await t.api.controls()).kind, "feature_unavailable");
+    assert.deepEqual([...t.api.unavailable], ["controls"]);
+    await t.api.feedback({ rule: "r", reason: "other" });
+    assert.deepEqual([...t.api.unavailable], ["controls", "feedback"]);
   });
 });

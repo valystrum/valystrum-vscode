@@ -44,6 +44,10 @@ export interface StubConfig {
   /** The gate read's rule (docs/preflight-contract.md) and whether a pipeline is connected; offered only when `features` lists "gate". */
   gate: { block: string[]; source: string; mode: string } | null;
   pipelineConnected: boolean;
+  /** The controls table's rows (platform v0.62.0); offered only when `features` lists "controls". */
+  controls: unknown[];
+  /** The body of every note sent to POST /api/ide/feedback, in order. */
+  feedback: unknown[];
 }
 
 const SAMPLE_COMMIT = "abc1234def5678abc1234def5678abc1234def56";
@@ -96,6 +100,8 @@ const defaults = (): StubConfig => ({
   // What the platform answers today: its fixed rule, as the organisation's default.
   gate: { block: ["critical", "high"], source: "organisation", mode: "block" },
   pipelineConnected: true,
+  controls: [],
+  feedback: [],
 });
 
 /** The skeleton the platform compares a client_name by (app/lib/oauth/client-name.ts), in short: lookalikes of i, l and 1 fold together. */
@@ -247,7 +253,7 @@ export async function startStub(): Promise<{ url: string; port: number; close():
       if (!a || a.expires < Date.now() || a.grant.revoked) return json(res, 401, { ok: false, error: { code: "invalid_token", message: "Sign in to Valystrum again from your editor." } }, h);
 
       // The routes v0.56.0 added: an older Valystrum answers 404 with no body.
-      const newRoute = path === "/api/ide/session" || path === "/api/ide/exception-requests" || path === "/api/ide/explain" || path === "/api/ide/ai-inventory" || path === "/api/ide/crypto-inventory" || path === "/api/ide/advice" || path === "/api/ide/gate";
+      const newRoute = path === "/api/ide/session" || path === "/api/ide/exception-requests" || path === "/api/ide/explain" || path === "/api/ide/ai-inventory" || path === "/api/ide/crypto-inventory" || path === "/api/ide/advice" || path === "/api/ide/gate" || path === "/api/ide/controls" || path === "/api/ide/feedback";
       if (config.older && newRoute) { res.writeHead(404); return res.end(); }
       const refuse = (status: number, code: string, message: string) => json(res, status, { ok: false, error: { code, message } }, h);
       /** The repository a request names by `repo` or by `remote`, or the refusal the platform gives. */
@@ -298,6 +304,16 @@ export async function startStub(): Promise<{ url: string; port: number; close():
         if (repo === null) return;
         if (!config.knownRepos.some((r) => r.toLowerCase() === String(repo).toLowerCase())) return refuse(404, "unknown_repository", "Valystrum holds no repository of this name for your organisation. A repository appears after its first pipeline scan.");
         return json(res, 200, { ok: true, data: { repository: { id: "r1", fullName: String(repo) }, pipelineConnected: config.pipelineConnected, gate: config.gate } }, h);
+      }
+      if (path === "/api/ide/controls" && req.method === "GET") {
+        if (Object.keys(query).length) return refuse(400, "invalid_request", "This read takes no parameters.");
+        return json(res, 200, { ok: true, data: { rows: config.controls } }, h);
+      }
+      if (path === "/api/ide/feedback" && req.method === "POST") {
+        config.feedback.push(entry.body);
+        const note = (entry.body as { note?: unknown }).note;
+        if (typeof note === "string" && note.includes("AKIA")) return refuse(422, "secret_in_note", "This note looks like it holds a secret, such as a key or a token. Remove it and send the note again.");
+        return json(res, 200, { ok: true, data: {} }, h);
       }
       if (path === "/api/ide/advice" && req.method === "GET") return json(res, 200, { ok: true, data: { rule: query["rule"] ?? "", advice: config.advice[query["rule"] ?? ""] ?? null } }, h);
       if (path === "/api/ide/explain" && req.method === "POST") {

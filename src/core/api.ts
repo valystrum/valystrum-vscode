@@ -6,8 +6,8 @@
 import { serverWait } from "./backoff.ts";
 import { HttpFailure, type Http } from "./http.ts";
 import {
-  CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, adviceData, aiInventoryData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, gateData, isErrorCode, packagesData, refusalError, scanData, sessionData,
-  type ErrorCode, type ExceptionRequestBody, type IdeAdvice, type IdeAiInventory, type IdeCryptoInventory, type IdeException, type IdeExceptions, type IdeExplanation, type IdeFeature, type IdeFindings, type IdeGate, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
+  CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, adviceData, aiInventoryData, controlsData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, feedbackData, findingsData, gateData, isErrorCode, packagesData, refusalError, scanData, sessionData,
+  type ErrorCode, type ExceptionRequestBody, type FeedbackBody, type IdeAdvice, type IdeAiInventory, type IdeControls, type IdeCryptoInventory, type IdeException, type IdeExceptions, type IdeExplanation, type IdeFeature, type IdeFindings, type IdeGate, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
 } from "./contract.ts";
 import type { Phase2Feature } from "./phase2.ts";
 import type { TokenSource } from "./session.ts";
@@ -172,6 +172,16 @@ export class IdeApi {
     return this.request({ method: "GET", path: `/api/ide/gate?${q}`, parse: gateData, timeoutMs: TIMEOUT_MS.read, signal, feature: "gate" });
   }
 
+  /** The organisation's controls table (platform v0.62.0). Nothing is sent but the token. */
+  controls(signal?: AbortSignal): Promise<ApiResult<IdeControls>> {
+    return this.request({ method: "GET", path: "/api/ide/controls", parse: controlsData, timeoutMs: TIMEOUT_MS.read, signal, feature: "controls" });
+  }
+
+  /** A person's note that a finding or its advice is wrong (platform v0.62.0): the rule, the reason and their words. */
+  feedback(body: FeedbackBody, signal?: AbortSignal): Promise<ApiResult<Record<string, never>>> {
+    return this.request({ method: "POST", path: "/api/ide/feedback", parse: feedbackData, timeoutMs: TIMEOUT_MS.write, body, signal, feature: "feedback" });
+  }
+
   /** Names and versions only. Never code. */
   packages(body: PackagesRequest, signal?: AbortSignal): Promise<ApiResult<IdePackages>> {
     return this.request({ method: "POST", path: "/api/ide/packages/check", parse: packagesData, timeoutMs: TIMEOUT_MS.read, body, signal });
@@ -279,7 +289,7 @@ export function failureOf(status: number, json: unknown, retryHeader?: string, f
     case "paused": case "internal_error": return fail("unavailable", e.message, base);
     // The request itself is wrong, or the finding is not one that can be asked about: the server's own sentence says which.
     case "unknown_finding": case "request_exists": case "finding_not_open":
-    case "contract_required": case "invalid_request": case "too_large": case "too_many_files": case "invalid_path": case "secret_file": case "too_many_packages": case "invalid_package":
+    case "contract_required": case "invalid_request": case "too_large": case "too_many_files": case "invalid_path": case "secret_file": case "too_many_packages": case "invalid_package": case "secret_in_note":
       return fail("invalid", e.message, base);
     default:
       // A code this version does not know: say the server's sentence, and treat 5xx as unavailable, 4xx as a refusal.

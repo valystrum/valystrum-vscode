@@ -43,6 +43,10 @@ export const LIMITS = {
   aiInventoryRows: 200,
   /** The most rows the cryptography inventory read answers. */
   cryptoInventoryRows: 200,
+  /** The most characters of the note a person may add to their feedback. */
+  feedbackNoteChars: 280,
+  /** Feedback notes a person may send a day (UTC). */
+  perDay: { feedbackPerPerson: 30 },
   /** An explanation is at most 5 a minute for a person (30 for the organisation), and its request at most 4 kB. */
   perMinute: { filesPerPerson: 20, packageChecksPerPerson: 10, explainsPerPerson: 5, explainsPerOrganisation: 30 },
 } as const;
@@ -80,6 +84,8 @@ export const ERROR_STATUS = {
   secret_file: 422,
   too_many_packages: 422,
   invalid_package: 422,
+  /** The note looks like it holds a secret, such as a key or a token: nothing is stored. */
+  secret_in_note: 422,
   update_required: 426,
   rate_limited: 429,
   internal_error: 500,
@@ -178,10 +184,10 @@ export type IdeExceptions = Infer<typeof exceptionsData>;
 
 /**
  * The features the platform can offer this organisation now (ADR-0220 amendment of 2026-12-11, ADR-0224). The platform
- * names them "bom", "exceptions" (the request to close a finding), "explain", "ai-inventory", "crypto-inventory", "advice"
- * and "gate" (ADR-0229, platform v0.61.0).
+ * names them "bom", "exceptions" (the request to close a finding), "explain", "ai-inventory", "crypto-inventory", "advice",
+ * "gate" (ADR-0229, platform v0.61.0), "controls" and "feedback" (platform v0.62.0).
  */
-export const IDE_FEATURES = ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory", "advice", "gate"] as const;
+export const IDE_FEATURES = ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory", "advice", "gate", "controls", "feedback"] as const;
 export type IdeFeature = (typeof IDE_FEATURES)[number];
 
 /**
@@ -262,6 +268,23 @@ export const gateData = obj({
 export type IdeGate = Infer<typeof gateData>;
 export type GateRule = NonNullable<IdeGate["gate"]>;
 
+/**
+ * The organisation's controls table, `GET /api/ide/controls` (platform v0.62.0): which control a finding relates to. A
+ * finding matches a row by its kind, a rule id prefix or its CWE; the first matching row labels it. `controls` is empty
+ * where the organisation holds none of the row's control. The label changes no control's status.
+ */
+export const controlsData = obj({ rows: arr(obj({
+  category: str, kinds: arr(str), rulePrefixes: arr(str), cwes: arr(str), controls: arr(obj({ code: str, title: str, framework: str })),
+})) });
+export type IdeControls = Infer<typeof controlsData>;
+export type ControlRef = IdeControls["rows"][number]["controls"][number];
+
+/** The answer to `POST /api/ide/feedback` (platform v0.62.0): empty. */
+export const feedbackData = obj({});
+/** Why a person says a finding or its advice is wrong. */
+export const FEEDBACK_REASONS = ["not_a_problem", "advice_wrong", "advice_unclear", "other"] as const;
+export type FeedbackReason = (typeof FEEDBACK_REASONS)[number];
+
 /** The `error` of a refusal: `{ ok: false, error: { code, message, retryAfter? } }`. */
 export const refusalError = obj({ code: str, message: str, retryAfter: optional(num) });
 
@@ -269,5 +292,7 @@ export const refusalError = obj({ code: str, message: str, retryAfter: optional(
 export interface ScanRequest { repo: string; branch?: string; files: Array<{ path: string; content: string }> }
 /** The repository a read names: by the folder's git remote (the extension's way) or by name. Exactly one. */
 export type RepoRef = { remote: string } | { repo: string };
+/** A rule, a reason and the person's own words: never code, a file or a name. */
+export interface FeedbackBody { rule: string; reason: FeedbackReason; note?: string }
 export interface ExceptionRequestBody { findingId: string; kind: "false_positive" | "accepted_risk"; reason: string }
 export interface PackagesRequest { packages: Array<{ ecosystem: string; name: string; version: string }> }

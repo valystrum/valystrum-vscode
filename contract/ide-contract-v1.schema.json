@@ -34,6 +34,7 @@
     "secret_file": 422,
     "too_many_packages": 422,
     "invalid_package": 422,
+    "secret_in_note": 422,
     "update_required": 426,
     "rate_limited": 429,
     "internal_error": 500,
@@ -60,6 +61,10 @@
       "packageChecksPerPerson": 10,
       "explainsPerPerson": 5,
       "explainsPerOrganisation": 30
+    },
+    "feedbackNoteChars": 280,
+    "perDay": {
+      "feedbackPerPerson": 30
     }
   },
   "endpoints": {
@@ -1286,7 +1291,9 @@
                 "ai-inventory",
                 "crypto-inventory",
                 "advice",
-                "gate"
+                "gate",
+                "controls",
+                "feedback"
               ]
             }
           }
@@ -1660,6 +1667,131 @@
           "pipelineConnected",
           "gate"
         ],
+        "additionalProperties": false
+      }
+    },
+    "GET /api/ide/controls": {
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "category": {
+                  "type": "string",
+                  "enum": [
+                    "workflow",
+                    "secret",
+                    "dependency",
+                    "configuration",
+                    "cryptography",
+                    "access",
+                    "logging",
+                    "coding"
+                  ]
+                },
+                "kinds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "sast",
+                      "iac",
+                      "secret",
+                      "package"
+                    ]
+                  }
+                },
+                "rulePrefixes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "cwes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "controls": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "code": {
+                        "type": "string"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "framework": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "code",
+                      "title",
+                      "framework"
+                    ],
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "required": [
+                "category",
+                "kinds",
+                "rulePrefixes",
+                "cwes",
+                "controls"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "POST /api/ide/feedback": {
+      "body": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "not_a_problem",
+              "advice_wrong",
+              "advice_unclear",
+              "other"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 280
+          }
+        },
+        "required": [
+          "rule",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {},
         "additionalProperties": false
       }
     }
