@@ -1,27 +1,12 @@
 /**
  * "Will my PR pass?": the repository's gate rule, read from Valystrum (`GET /api/ide/gate`, docs/preflight-contract.md),
  * applied on this machine to the findings the editor already holds for the files the branch changed. It judges as the
- * pipeline does: every finding in every changed file, not only those on changed lines (decided 2026-12-15).
- *
- * The route is not in the pinned contract yet, so its validator lives here; it moves to contract.ts once the platform
- * ships it. No editor imports.
+ * pipeline does: every finding in every changed file, not only those on changed lines (decided 2026-12-15). The answer's
+ * shape is in contract.ts (`gateData`). No editor imports.
  */
 import type { ApiResult } from "./api.ts";
+import type { GateRule, IdeGate } from "./contract.ts";
 import { plainLabel, type Finding, type Severity } from "./model.ts";
-import { arr, bool, nullable, obj, oneOf, str, type Infer } from "./validate.ts";
-
-/** The answer of `GET /api/ide/gate` (docs/preflight-contract.md). A severity outside the four is not understood, never "nothing blocks". */
-export const gateData = obj({
-  repository: obj({ id: str, fullName: str }),
-  pipelineConnected: bool,
-  gate: nullable(obj({
-    block: arr(oneOf("critical", "high", "medium", "low")),
-    source: oneOf("repository", "organisation"),
-    mode: oneOf("block", "report"),
-  })),
-});
-export type IdeGate = Infer<typeof gateData>;
-export type GateRule = NonNullable<IdeGate["gate"]>;
 
 /** The pipeline's merge gate (the platform's `blocksGate`) with the rule's severities: silenced inline, a person's verdict, or a declared test fixture never blocks. */
 export function blocks(f: Pick<Finding, "severity" | "suppressed" | "register">, block: readonly Severity[]): boolean {

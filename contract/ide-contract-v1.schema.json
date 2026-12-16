@@ -1285,7 +1285,8 @@
                 "explain",
                 "ai-inventory",
                 "crypto-inventory",
-                "advice"
+                "advice",
+                "gate"
               ]
             }
           }
@@ -1577,6 +1578,87 @@
         "required": [
           "rule",
           "advice"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "GET /api/ide/gate": {
+      "query": [
+        "repo",
+        "remote"
+      ],
+      "data": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "repository": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "fullName": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "fullName"
+            ],
+            "additionalProperties": false
+          },
+          "pipelineConnected": {
+            "type": "boolean"
+          },
+          "gate": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "block": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "critical",
+                        "high",
+                        "medium",
+                        "low"
+                      ]
+                    }
+                  },
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "repository",
+                      "organisation"
+                    ]
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "block",
+                      "report"
+                    ]
+                  }
+                },
+                "required": [
+                  "block",
+                  "source",
+                  "mode"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "repository",
+          "pipelineConnected",
+          "gate"
         ],
         "additionalProperties": false
       }

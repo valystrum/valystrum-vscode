@@ -6,10 +6,9 @@
 import { serverWait } from "./backoff.ts";
 import { HttpFailure, type Http } from "./http.ts";
 import {
-  CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, adviceData, aiInventoryData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, isErrorCode, packagesData, refusalError, scanData, sessionData,
-  type ErrorCode, type ExceptionRequestBody, type IdeAdvice, type IdeAiInventory, type IdeCryptoInventory, type IdeException, type IdeExceptions, type IdeExplanation, type IdeFeature, type IdeFindings, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
+  CLIENT_NAME, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, SPEAKS, TIMEOUT_MS, adviceData, aiInventoryData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, gateData, isErrorCode, packagesData, refusalError, scanData, sessionData,
+  type ErrorCode, type ExceptionRequestBody, type IdeAdvice, type IdeAiInventory, type IdeCryptoInventory, type IdeException, type IdeExceptions, type IdeExplanation, type IdeFeature, type IdeFindings, type IdeGate, type IdePackages, type IdeScan, type IdeSession, type PackagesRequest, type RepoRef, type ScanRequest,
 } from "./contract.ts";
-import { gateData, type IdeGate } from "./gate.ts";
 import type { Phase2Feature } from "./phase2.ts";
 import type { TokenSource } from "./session.ts";
 import type { V } from "./validate.ts";

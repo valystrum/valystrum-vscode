@@ -178,16 +178,11 @@ export type IdeExceptions = Infer<typeof exceptionsData>;
 
 /**
  * The features the platform can offer this organisation now (ADR-0220 amendment of 2026-12-11, ADR-0224). The platform
- * names them "bom", "exceptions" (the request to close a finding), "explain", "ai-inventory", "crypto-inventory" and "advice".
+ * names them "bom", "exceptions" (the request to close a finding), "explain", "ai-inventory", "crypto-inventory", "advice"
+ * and "gate" (ADR-0229, platform v0.61.0).
  */
-export const IDE_FEATURES = ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory", "advice"] as const;
-/**
- * Features this build reads ahead of the pinned contract: their routes are specified (docs/preflight-contract.md) but the
- * platform does not serve them yet. Each is used only when the session's list names it, never probed. Once the platform
- * ships one and the contract is pinned again, it moves to IDE_FEATURES.
- */
-export const AHEAD_OF_CONTRACT = ["gate"] as const;
-export type IdeFeature = (typeof IDE_FEATURES)[number] | (typeof AHEAD_OF_CONTRACT)[number];
+export const IDE_FEATURES = ["bom", "exceptions", "explain", "ai-inventory", "crypto-inventory", "advice", "gate"] as const;
+export type IdeFeature = (typeof IDE_FEATURES)[number];
 
 /**
  * ADR-0220 amendment of 2026-12-11: the organisation the token belongs to, and the features it can use. The platform always
@@ -199,7 +194,7 @@ export type IdeSession = Infer<typeof sessionData>;
 
 /** The features a session lists that this build knows, or null when the platform did not say (an older Valystrum). */
 export function featuresOf(s: IdeSession): IdeFeature[] | null {
-  return s.features === undefined ? null : [...IDE_FEATURES, ...AHEAD_OF_CONTRACT].filter((f) => s.features!.includes(f));
+  return s.features === undefined ? null : IDE_FEATURES.filter((f) => s.features!.includes(f));
 }
 
 /** ADR-0221 read through the door: the repository's AI inventory, ordered by kind then name, at most `aiInventoryRows` (200). Read only. */
@@ -249,6 +244,23 @@ export type IdeExplanation = Infer<typeof explainData>;
 /** ADR-0227: Valystrum's own fixed advice for one code rule, `GET /api/ide/advice?rule=`; null when it has none. Plain text. */
 export const adviceData = obj({ rule: str, advice: nullable(obj({ what: str, why: str, fix: str, bad: str, good: str })) });
 export type IdeAdvice = NonNullable<Infer<typeof adviceData>["advice"]>;
+
+/**
+ * ADR-0229: the rule a pull request of the repository is judged by, `GET /api/ide/gate?remote=`: which severities block,
+ * where the rule comes from, block or report, and whether a pipeline is connected. `gate` is null when no rule applies. A
+ * severity outside the four is not understood, never "nothing blocks".
+ */
+export const gateData = obj({
+  repository: obj({ id: str, fullName: str }),
+  pipelineConnected: bool,
+  gate: nullable(obj({
+    block: arr(oneOf("critical", "high", "medium", "low")),
+    source: oneOf("repository", "organisation"),
+    mode: oneOf("block", "report"),
+  })),
+});
+export type IdeGate = Infer<typeof gateData>;
+export type GateRule = NonNullable<IdeGate["gate"]>;
 
 /** The `error` of a refusal: `{ ok: false, error: { code, message, retryAfter? } }`. */
 export const refusalError = obj({ code: str, message: str, retryAfter: optional(num) });

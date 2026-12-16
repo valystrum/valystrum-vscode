@@ -1,8 +1,8 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
 import { IdeApi, type ApiResult, type Failure } from "../../src/core/api.ts";
-import { AHEAD_OF_CONTRACT, featuresOf, sessionData } from "../../src/core/contract.ts";
-import { blocks, describeVerdict, fileCheck, gateAfterRead, gateData, gateVerdict, PASS_LIMIT, ruleSentence, textHash, type FileCheck, type GateInput, type GateRule, type IdeGate } from "../../src/core/gate.ts";
+import { featuresOf, gateData, sessionData, type GateRule, type IdeGate } from "../../src/core/contract.ts";
+import { blocks, describeVerdict, fileCheck, gateAfterRead, gateVerdict, PASS_LIMIT, ruleSentence, textHash, type FileCheck, type GateInput } from "../../src/core/gate.ts";
 import { SEVERITIES, type Finding, type Severity } from "../../src/core/model.ts";
 import { supports } from "../../src/core/phase2.ts";
 import { ShapeError } from "../../src/core/validate.ts";
@@ -211,8 +211,7 @@ describe("the gate read", () => {
     assert.equal(at(["gate"]), true);
     assert.equal(supports({ contract: () => null, features: ["gate"] }, "gate"), false, "no contract read yet");
   });
-  it("reads 'gate' from the session though it is not in the pinned list yet", () => {
-    assert.deepEqual([...AHEAD_OF_CONTRACT], ["gate"]);
+  it("reads 'gate' from the session's list of features", () => {
     const org = { id: "o", slug: "s", name: "n" };
     assert.deepEqual(featuresOf(sessionData({ organisation: org, features: ["gate", "advice"] }, "data")), ["advice", "gate"]);
   });

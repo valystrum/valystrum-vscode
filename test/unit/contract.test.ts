@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import {
   ERROR_STATUS, HEADER_CLIENT, HEADER_CONTRACT, HEADER_SUPPORTED, IDE_BETA, IDE_PRIVACY, LIMITS, SPEAKS, TIMEOUT_MS,
-  aiInventoryData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, IDE_FEATURES, packagesData, scanData, sessionData,
+  adviceData, aiInventoryData, cryptoInventoryData, exceptionData, exceptionsData, explainData, featuresOf, findingsData, gateData, IDE_FEATURES, packagesData, scanData, sessionData,
 } from "../../src/core/contract.ts";
 import { propertyNames, ShapeError } from "../../src/core/validate.ts";
 import { sample, schemaProperties } from "./helpers.ts";
@@ -29,7 +29,7 @@ describe("the pinned platform contract", () => {
     const stable = (v: unknown): string => Array.isArray(v) ? `[${v.map(stable).join(",")}]`
       : v && typeof v === "object" ? `{${Object.entries(v as Record<string, unknown>).filter(([, x]) => x !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => `${JSON.stringify(k)}:${stable(x)}`).join(",")}}`
         : JSON.stringify(v);
-    assert.equal(createHash("sha256").update(stable(pinned)).digest("hex"), "d3a4933732b9793788886de55d38bb6540642d3b87fcdb8622e431c3c4ea754c");
+    assert.equal(createHash("sha256").update(stable(pinned)).digest("hex"), "5ed1a62f1eac673afa3ce6e800650b0799fb7041e2fff28488f418b68c33aaaa");
   });
 
   it("is version 1, the version this extension speaks, and its version header names are the ones the platform defines", () => {
@@ -71,7 +71,7 @@ describe("the pinned platform contract", () => {
     assert.equal(TIMEOUT_MS.read, 5_000);
   });
 
-  const endpoints: Array<[string, string, typeof findingsData | typeof scanData | typeof packagesData | typeof sessionData | typeof exceptionsData | typeof exceptionData | typeof explainData | typeof aiInventoryData | typeof cryptoInventoryData]> = [
+  const endpoints: Array<[string, string, typeof findingsData | typeof scanData | typeof packagesData | typeof sessionData | typeof exceptionsData | typeof exceptionData | typeof explainData | typeof aiInventoryData | typeof cryptoInventoryData | typeof adviceData | typeof gateData]> = [
     ["GET /api/ide/session", "session", sessionData],
     ["GET /api/ide/exception-requests", "exception requests (the list)", exceptionsData],
     ["POST /api/ide/exception-requests", "exception requests (a request)", exceptionData],
@@ -81,6 +81,8 @@ describe("the pinned platform contract", () => {
     ["POST /api/ide/explain", "explain", explainData],
     ["GET /api/ide/ai-inventory", "AI inventory", aiInventoryData],
     ["GET /api/ide/crypto-inventory", "cryptography inventory", cryptoInventoryData],
+    ["GET /api/ide/advice", "advice", adviceData],
+    ["GET /api/ide/gate", "gate", gateData],
   ];
 
   for (const [key, label, validator] of endpoints) {
@@ -127,7 +129,7 @@ describe("the pinned platform contract", () => {
     assert.deepEqual([...(pinned.endpoints["GET /api/ide/ai-inventory"] as unknown as { query: string[] }).query].sort(), ["remote", "repo"]);
   });
 
-  it("knows the session's four features by the platform's names, ignores a later one, and reads a missing list as 'not said'", () => {
+  it("knows the session's features by the platform's names, ignores a later one, and reads a missing list as 'not said'", () => {
     const listed = (pinned.endpoints["GET /api/ide/session"]!.data["properties"] as Record<string, { items: { enum: string[] } }>)["features"]!.items.enum;
     assert.deepEqual([...IDE_FEATURES], listed);
     const org = { id: "o", slug: "s", name: "n" };
@@ -153,6 +155,8 @@ describe("the pinned platform contract", () => {
     assert.deepEqual(Object.keys(pinned.endpoints["POST /api/ide/scan"]!.body!["properties"] as object).sort(), ["branch", "files", "repo"]);
     const q = (pinned.endpoints["GET /api/ide/findings"] as unknown as { query: string[] }).query;
     assert.deepEqual([...q].sort(), ["branch", "remote", "repo"]);
+    const gate = (pinned.endpoints["GET /api/ide/gate"] as unknown as { query: string[] }).query;
+    assert.deepEqual([...gate].sort(), ["remote", "repo"], "a gate rule belongs to the repository, not to a branch");
   });
 });
 
