@@ -1,6 +1,6 @@
 # The gate read: what the editor needs from the platform
 
-This page is the contract for one new read of the editor door, `GET /api/ide/gate`, which the platform does not serve yet. Extension 0.2.0 is built to it and asks for it only when the session lists the feature `gate`, so a Valystrum without it gets none of the new behaviour. The platform builds the route to this page; once it ships, the extension pins the platform's schema as it does for every other read (see "Adding it to the contract" below).
+This page is the contract for one read of the editor door, `GET /api/ide/gate`. Status: shipped in Valystrum platform v0.61.0 (its ADR-0229), inside contract version 1, and pinned in this repository (`contract/ide-contract-v1.schema.json`). Extension 0.2.0 asks for it only when the session lists the feature `gate`, so an older Valystrum gets none of the new behaviour.
 
 The extension uses the answer for its "Will my PR pass?" indicator: PASS or BLOCKED for the current repository, judged with the same rule as the pipeline connected to the repository (the organisation's default where the pipeline has none of its own), and the way the pipeline judges: every finding in every file the branch changed against the default branch, from the findings the extension already holds. The read answers only the rule. It carries no findings and no code: the extension applies the rule on the developer's machine.
 
@@ -58,7 +58,7 @@ export const gateData = z.strictObject({
 | Field | Meaning |
 |---|---|
 | `repository` | The repository the request named, as the other reads answer it: its id and full name. |
-| `pipelineConnected` | `true` when a pipeline is connected to the repository: it has a repository key that is not revoked (`PipelineWebhookConfig` for this repository with `revokedAt` null), in the grant's own organisation. |
+| `pipelineConnected` | `true` when a pipeline is connected to the repository: the grant's own organisation holds a repository key that is not revoked (`PipelineWebhookConfig` with `revokedAt` null) under the repository's exact name, the key the pipeline's upload would find. A key under another spelling of the name (another case, a trailing `.git`) does not count. |
 | `gate` | The rule a pull request of the repository is judged by, or `null` when no rule applies: no pipeline is connected and the organisation has no default. With a pipeline connected, `gate` is never `null`. |
 | `gate.block` | The severities that block, worst first, each at most once. Only the four words above. An empty list means nothing blocks. |
 | `gate.source` | `"repository"`: the pipeline connected to this repository has a rule of its own. `"organisation"`: it has none, and the organisation's default applies (also when no pipeline is connected but the organisation has a default). |
@@ -129,20 +129,20 @@ With `pipelineConnected` false and a `gate` from the organisation's default, the
 
 "Changed" means changed against the repository's default branch (from the findings read: `repository.defaultBranch`), from the merge base of the branch with it, committed or not, as the editor's git extension reads it. The verdict reads every finding in a changed file, as the pipeline's code scan reads every changed file to the end; the editor still shows only the findings on changed lines by default, and the others under "older findings". "Checked" means a check of the saved file (scan on save, Scan this file or Scan changed files) answered for the file's text as it is now. A file of a kind the editor has no rules for (for example a Markdown file), or an empty one, is named in the tooltip, but does not make the verdict "not checked": there is nothing for the editor's check to find in it.
 
-## Adding it to the contract
+## How it was added to the contract
 
-The platform, in one change inside contract version 1 (additive, as `advice` and `crypto-inventory` were):
+The platform, in one change inside contract version 1 (additive, as `advice` and `crypto-inventory` were), shipped in v0.61.0:
 
 1. `app/api/ide/_lib/contract.ts`: add `"gate"` to `IDE_FEATURES`, add `gateData` as above, and add `"GET /api/ide/gate": { query: ["repo", "remote"], data: z.toJSONSchema(gateData) }` to `contractSchema`.
 2. `app/api/ide/session/route.ts`: list `"gate"` in `featuresOf`.
 3. `app/api/ide/gate/route.ts`: the parameter check of `ai-inventory`, `ideRepository`, then the answer through `gateData.parse`.
 4. `tests/ide-contract.test.ts`: the new hash of `contractSchema(1)`.
 
-The extension, after that release: run `node scripts/pin-contract.mjs` against the new `contract.ts`, move its gate validator from `src/core/gate.ts` into `src/core/contract.ts`, take `gate` off its list of features read ahead of the pinned contract (`AHEAD_OF_CONTRACT` in `src/core/contract.ts`), and add the endpoint to the contract test.
+The extension, after that release: `node scripts/pin-contract.mjs` was run against the new `contract.ts`, the gate validator is `gateData` in `src/core/contract.ts`, `gate` is in its `IDE_FEATURES`, and `test/unit/contract.test.ts` checks the validator against the pinned schema. The extension still never probes for the route: it asks only when the session lists `gate`.
 
 ## Today's platform
 
-The merge gate is one fixed rule today (critical and high block, `blocksGate`), the same for every organisation and repository, and every pipeline blocks. Until there is a setting for a repository's own rule or an organisation's default, the route answers that rule as the organisation's default: `{ "block": ["critical", "high"], "source": "organisation", "mode": "block" }`, and `gate` is never `null`.
+In v0.61.0 the merge gate is one fixed rule (critical and high block, `blocksGate`), the same for every organisation and repository, and every pipeline blocks. Until there is a setting for a repository's own rule or an organisation's default, the route answers that rule as the organisation's default: `{ "block": ["critical", "high"], "source": "organisation", "mode": "block" }`, and `gate` is never `null`.
 
 ## Decided and known limits
 
