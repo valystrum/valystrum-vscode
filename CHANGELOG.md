@@ -3,7 +3,7 @@
 Versions follow [SemVer](https://semver.org). A version with an odd minor number (0.1.x, 0.3.x) is published as a
 pre-release, one with an even minor number as a release.
 
-## 0.4.1
+## 0.4.1 (2026-12-17)
 
 Needs Valystrum platform v0.63.0 for the PHP rules; an older Valystrum checks a PHP file for secrets only.
 
