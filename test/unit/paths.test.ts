@@ -1,12 +1,14 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { batches, ignoreAnswer, sameFolder, inNestedRepository, packagesMayGo, savedText, isRepositoryPath, isScannableName, isSecretFileName, skipByName, skipReason } from "../../src/core/paths.ts";
+import { batches, ignoreAnswer, sameFolder, inNestedRepository, packagesMayGo, savedText, isRepositoryPath, isScannableName, isSecretFileName, skipBeforeRead, skipByName, skipReason } from "../../src/core/paths.ts";
 
 describe("files that are secrets by name are never read", () => {
-  for (const n of [".env", ".env.local", "prod.env", ".envrc", "server.pem", "id_rsa", "a/b/key.p12", ".npmrc", "kubeconfig", "dev.kubeconfig", "service-account-prod.json", "terraform.tfstate", "prod.tfvars", "credentials.json", "secrets.yaml", "x.secret"]) {
+  for (const n of [".env", ".env.local", "prod.env", ".envrc", "server.pem", "id_rsa", "a/b/key.p12", ".npmrc", "kubeconfig", "dev.kubeconfig", "service-account-prod.json", "terraform.tfstate", "prod.tfvars", "credentials.json", "secrets.yaml", "x.secret",
+    "config/credentials.php", "secret.php", "secrets.phtml", "Credentials.tpl", "kubeconfig.tpl", "deploy/prod.env.tpl", ".env.tpl", "wp-config.php", "public/WP-Config.php", "app/etc/env.php", "shop/app/etc/env.php"]) {
     it(n, () => assert.equal(isSecretFileName(n), true));
   }
-  for (const n of [".env.example", "example.env", ".env.sample", "kubeconfig.go", "secrets.ts", "app.ts", "credentials.ts"]) {
+  for (const n of [".env.example", "example.env", ".env.sample", "kubeconfig.go", "secrets.ts", "app.ts", "credentials.ts",
+    "wp-config-sample.php", "src/env.php", "app/etc/config.php", "etc/env.php", "src/Credentials/Controller.php", "kubeconfig.php"]) {
     it(`${n} is not`, () => assert.equal(isSecretFileName(n), false));
   }
   it("never calls the reader for such a file", () => {
@@ -39,6 +41,20 @@ describe("what is worth sending", () => {
     assert.equal(skipReason("bin/run", [], () => "#!/usr/bin/env php\n\u0000"), "binary");
     assert.equal(skipReason("legacy.inc", [], php), "not_scannable", "a name the scanner reads as nothing, whatever its first line");
     assert.equal(skipReason(".php_cs", [], php), "not_scannable", "a dot file is not a script without an extension");
+  });
+  it("decides a file without an extension by its first bytes alone, and leaves it out unread when they are not a PHP script's", async () => {
+    let asked = 0;
+    const head = (h: string | null) => async () => { asked++; return h; };
+    assert.equal(await skipBeforeRead("bin/console", [], head("#!/usr/bin/env php\n<?php")), null);
+    assert.equal(await skipBeforeRead("bin/run", [], head("#!/bin/sh\n")), "not_scannable");
+    assert.equal(await skipBeforeRead("bin/run", [], head("\u0000\u0001ELF")), "not_scannable", "a binary, at any size");
+    assert.equal(await skipBeforeRead("bin/run", [], head(null)), "not_scannable", "a link, a folder or a file that cannot be read: nothing to hold back");
+    asked = 0;
+    assert.equal(await skipBeforeRead("src/a.php", [], head(null)), null);
+    assert.equal(await skipBeforeRead("src/a.md", [], head(null)), "not_scannable");
+    assert.equal(await skipBeforeRead("id_rsa", [], head(null)), "secret_name");
+    assert.equal(await skipBeforeRead("vendor/bin/x", ["vendor"], head(null)), "excluded_folder");
+    assert.equal(asked, 0, "a name that decides alone reads nothing");
   });
   it("decides by name alone what a name can decide", () => {
     assert.equal(skipByName("src/a.php", []), null);

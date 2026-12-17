@@ -10,20 +10,24 @@ const SECRET_NAMES = [
   /\.env$/i,
   /^\.envrc$/i,
   /\.secrets?$/i,
-  /(^|\.)kubeconfig(\.(ya?ml|json|conf|config))?$/i,
+  /(^|\.)kubeconfig(\.(ya?ml|json|conf|config|tpl))?$/i,
+  /\.env\.tpl$/i,
   /^service[-_]?account.*\.json$/i,
   /\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk|der|crt|cer|p8|asc|gpg|pgp)$/i,
   /^id_(rsa|dsa|ecdsa|ed25519)$/i,
   /^\.(npmrc|pypirc|netrc|htpasswd|pgpass|git-credentials)$/i,
-  /^(credentials|secrets?)(\.(json|ya?ml|toml|ini|txt))?$/i,
+  /^(credentials|secrets?)(\.(json|ya?ml|toml|ini|txt|php|phtml|tpl))?$/i,
   /\.tfvars(\.json)?$/i,
   /^terraform\.tfstate(\.backup)?$/i,
+  // PHP configuration that holds the database password: WordPress's, and Magento's by its whole path.
+  /^wp-config\.php$/i,
 ];
+const SECRET_PATHS = [/(^|\/)app\/etc\/env\.php$/i];
 const EXAMPLE_ENV = /^(\.env\.(example|sample|template|dist)|(example|sample|template|dist)\.env)$/i;
 
 export function isSecretFileName(path: string): boolean {
   const name = path.slice(path.lastIndexOf("/") + 1);
-  return !EXAMPLE_ENV.test(name) && SECRET_NAMES.some((re) => re.test(name));
+  return !EXAMPLE_ENV.test(name) && (SECRET_NAMES.some((re) => re.test(name)) || SECRET_PATHS.some((re) => re.test(path)));
 }
 
 /** A relative path inside the repository in its own normal form, as the server requires (ADR-0220 section 5). */
@@ -46,7 +50,7 @@ const DOCKERFILE = /(^|\/)(Dockerfile|Containerfile)(\.[^/]*)?$/i;
 /** A name with no extension (`bin/console`, `artisan`), and no dot file: a script, if its first line says so. */
 const NO_EXTENSION = /(^|\/)[^./]+$/;
 /** The scanner's own test (its sast/server.py): in the file's first 256 characters, the first interpreter a `#!` first line names is php. */
-const isPhpScript = (text: string) => /^#![^\n]*?\b(python|node|php)/.exec(text.slice(0, 256))?.[1] === "php";
+const isPhpScript = (text: string) => /^#![^\n]*?\b(python|node|php)/.exec(text.slice(0, HEAD_BYTES))?.[1] === "php";
 
 export const isScannableName = (path: string) => CODE.test(path) || DOCKERFILE.test(path);
 
@@ -77,6 +81,22 @@ export function skipByName(relPath: string, excludedFolders: readonly string[]):
   if (inExcludedFolder(relPath, excludedFolders)) return "excluded_folder";
   if (!isScannableName(relPath) && !NO_EXTENSION.test(relPath)) return "not_scannable";
   return null;
+}
+
+/** How much of a file without an extension is read to look at its `#!` line, as the scanner does. */
+export const HEAD_BYTES = 256;
+
+/**
+ * Why a file is not sent, decided before its whole text is read: by its path, and for a name without an extension by its
+ * first bytes (`head`: at most HEAD_BYTES of a regular file, never through a link; null for a link, a folder or a file
+ * that cannot be read). A file that does not open with a php `#!` line is left out unread, whatever its size, and has
+ * nothing for a check to find.
+ */
+export async function skipBeforeRead(relPath: string, excludedFolders: readonly string[], head: () => Promise<string | null>): Promise<Skip | null> {
+  const byName = skipByName(relPath, excludedFolders);
+  if (byName || isScannableName(relPath)) return byName;
+  const h = await head();
+  return h !== null && isPhpScript(h) ? null : "not_scannable";
 }
 
 /** Why this file is not sent, or null when it may be. `text` is the saved file's content, read only after the name checks pass. */

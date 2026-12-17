@@ -87,6 +87,19 @@ export async function otherPath(root: vscode.Uri, file: vscode.Uri, rel: string)
   } catch { return "its real place on disk could not be read"; }
 }
 
+/** At most the first `n` bytes of a regular file, and nothing more of it; null for a link, a folder, or a file that cannot be read. */
+export async function firstBytes(file: vscode.Uri, n: number): Promise<string | null> {
+  try {
+    if (!(await fsp.lstat(file.fsPath)).isFile()) return null;
+    const fh = await fsp.open(file.fsPath, "r");
+    try {
+      const buf = new Uint8Array(n);
+      const { bytesRead } = await fh.read(buf, 0, n, 0);
+      return new TextDecoder().decode(buf.subarray(0, bytesRead));
+    } finally { await fh.close(); }
+  } catch { return null; }
+}
+
 // ── The editor's own git extension, for what only it knows (ignored files, changed files) ────────────────────────
 
 interface GitChange { uri: vscode.Uri; originalUri?: vscode.Uri; status?: number }

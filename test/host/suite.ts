@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as vscode from "vscode";
 import { IDE_BETA } from "../../src/core/contract.ts";
+import { firstBytes } from "../../src/vscode/git.ts";
 import { test, waitFor } from "./harness.ts";
 
 const STUB = process.env["VALYSTRUM_STUB_URL"]!;
@@ -282,7 +283,7 @@ test("Scan changed files sends what git says changed", async () => {
 
 test("PHP: a .php file and a script whose #! line names php are sent, a .inc file and another script are not", async () => {
   const php: Record<string, string> = { "src/page.php": "<?php\necho $_GET['q'];\n", "bin/console": "#!/usr/bin/env php\n<?php\nrun($argv);\n" };
-  const other: Record<string, string> = { "bin/build": "#!/bin/sh\necho php\n", "src/legacy.inc": "<?php\neval($x);\n" };
+  const other: Record<string, string> = { "bin/build": "#!/bin/sh\necho php\n", "bin/big": `#!/bin/sh\n${"x".repeat(1_000_000)}`, "src/legacy.inc": "<?php\neval($x);\n", "wp-config.php": "<?php\ndefine('DB_NAME', 'app');\n" };
   await fsp.mkdir(join(FIXTURE, "bin"), { recursive: true });
   for (const [rel, text] of Object.entries({ ...php, ...other })) await fsp.writeFile(join(FIXTURE, ...rel.split("/")), text);
   const before = (await calls("/api/ide/scan")).length;
@@ -299,8 +300,23 @@ test("PHP: a .php file and a script whose #! line names php are sent, a .inc fil
     for (const rel of Object.keys(other)) assert.ok(!sent.includes(rel), rel);
   } finally {
     await fsp.rm(join(FIXTURE, "bin"), { recursive: true, force: true });
-    for (const rel of ["src/page.php", "src/legacy.inc"]) await fsp.rm(join(FIXTURE, ...rel.split("/")), { force: true });
+    for (const rel of ["src/page.php", "src/legacy.inc", "wp-config.php"]) await fsp.rm(join(FIXTURE, ...rel.split("/")), { force: true });
     await vscode.commands.executeCommand("git.refresh");
+  }
+});
+
+test("a file without an extension is read for its first bytes only, and never through a link", async () => {
+  const dir = await fsp.mkdtemp(join(tmpdir(), "valystrum-head-"));
+  try {
+    const big = join(dir, "big");
+    await fsp.writeFile(big, `#!/bin/sh\n${"x".repeat(3_000_000)}`);
+    assert.equal((await firstBytes(vscode.Uri.file(big), 256))?.length, 256);
+    assert.equal(await firstBytes(vscode.Uri.file(dir), 256), null, "a folder");
+    assert.equal(await firstBytes(vscode.Uri.file(join(dir, "missing")), 256), null, "a file that is not there");
+    // Windows lets only some accounts make a symbolic link: where it cannot be made, there is nothing to check.
+    if (await fsp.symlink(big, join(dir, "link")).then(() => true, () => false)) assert.equal(await firstBytes(vscode.Uri.file(join(dir, "link")), 256), null, "a link");
+  } finally {
+    await fsp.rm(dir, { recursive: true, force: true });
   }
 });
 
