@@ -28,6 +28,7 @@ describe("release channel", () => {
     const lock = JSON.parse(readFileSync("package-lock.json", "utf8")) as { version: string; packages: Record<string, { version?: string }> };
     assert.deepEqual([lock.version, lock.packages[""]?.version], [version, version]);
     checkPartVersion(version, (JSON.parse(readFileSync("sign-in/package.json", "utf8")) as { version: string }).version);
-    assert.equal(/^## (\d+\.\d+\.\d+) \(/m.exec(readFileSync("CHANGELOG.md", "utf8"))?.[1], version);
+    // The newest entry has no date until the release stamps it.
+    assert.equal(/^## (\d+\.\d+\.\d+)(?: \(|$)/m.exec(readFileSync("CHANGELOG.md", "utf8"))?.[1], version);
   });
 });

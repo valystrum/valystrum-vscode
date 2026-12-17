@@ -2,7 +2,7 @@
   "name": "valystrum-sign-in",
   "displayName": "Valystrum Sign-in",
   "description": "Keeps your Valystrum sign-in on your own machine, also in a remote window, and gives the Valystrum extension a short-lived access token only. Installed with the Valystrum extension (beta).",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "preview": true,
   "publisher": "valystrum",
   "license": "MIT",
