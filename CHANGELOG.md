@@ -3,6 +3,14 @@
 Versions follow [SemVer](https://semver.org). A version with an odd minor number (0.1.x, 0.3.x) is published as a
 pre-release, one with an even minor number as a release.
 
+## 0.4.1
+
+Needs Valystrum platform v0.63.0 for the PHP rules; an older Valystrum checks a PHP file for secrets only.
+
+- PHP files are checked: a `.php` file (Blade templates too), a `.phtml` or `.tpl` file, and a script without an extension whose first line is a `#!` line naming `php` (such as `artisan` or `bin/console`), when you save them, with Scan this file, Scan changed files, Check the fix and the agent tool, and they count for Will my PR pass?. The extension reads a file without an extension, on your machine, to look at its first line, so a changed file without an extension that it cannot read now holds back a pass, as any file it cannot read does. `.inc`, `.module` and `.php5` to `.php8` files are not sent, because Valystrum does not read them as PHP.
+- Not a problem here in PHP writes `// nosemgrep: <rule> -- <your reason>`, and only inside the PHP code: on a line of the page's HTML (outside `<?php` and `?>`), inside a string, a heredoc or a nowdoc, after a short open tag (`<?`, also `<?xml`) or after `__halt_compiler`, it writes nothing and says so. A `#[` attribute is read as code, not as a comment. Under a `phpcs:ignore`, `@phpstan-ignore-next-line` or `/** @psalm-suppress */` line the comment goes at the end of the finding's line, so that line keeps working. A `?>` in your reason is written as `? >`, in every language, so it cannot end PHP's code.
+- Fix with my assistant: a line that sets a password, key or token in a PHP array (`'password' => '...'`) or with `define('DB_PASSWORD', '...')` is never in the prompt.
+
 ## 0.4.0 (2026-12-17)
 
 Needs Valystrum platform v0.62.0 for the control labels and thumbs-down; with an older Valystrum they stay hidden. Check the fix and the agent tool work with any version that checks saved files.
