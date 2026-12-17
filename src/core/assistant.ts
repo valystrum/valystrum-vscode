@@ -48,16 +48,33 @@ export interface CodeWindow { startLine: number; lines: string[] }
 export const WINDOW = { around: 5, maxLines: 40, lineChars: 300 } as const;
 
 /**
- * A line that looks like it holds a secret: the platform's own patterns (its security/secret-scanner.ts), and a key,
- * password or token set to a literal (also PHP's `'password' => '...'` and `define('DB_PASSWORD', '...')`).
+ * A line that looks like it holds a secret: the platform's own patterns (its security/secret-scanner.ts), a key, password
+ * or token set to a literal without quotes, and an address with a user and a password (`mysql://user:password@host`).
  */
 const SECRET_LINE: readonly RegExp[] = [
   /AKIA[0-9A-Z]{16}/, /gh[posru]_[0-9A-Za-z]{36,}/, /sk_live_[0-9A-Za-z]{24,}/, /AIza[0-9A-Za-z_-]{35}/, /xox[baprs]-[0-9A-Za-z-]{10,}/,
   /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/, /AccountKey=|SharedAccessKey=|[?&]sig=[A-Za-z0-9%+/]{40,}/i,
   /PRIVATE KEY|"private_key"\s*:/i,
-  /(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|client[_-]?secret|credential)\w*["']?\s*[:=]>?\s*(?:["'`][^"'`\s]{6,}|[^\s"'`(),;]{12,}\s*$)/i,
-  /\bdefine\s*\(\s*["']\w{0,64}?(?:pass|pwd|secret|token|key|salt|credential)\w{0,64}["']\s*,\s*["'][^"']{6}/i,
+  /(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|client[_-]?secret|credential)\w*["']?\s*[:=]\s*(?:["'`][^"'`\s]{6,}|[^\s"'`(),;]{12,}\s*$)/i,
+  /:\/\/[^\s:@/"'`]{1,256}:[^\s@"'`]{1,256}@/,
 ];
+/** The name of a secret: a password, token, salt or credential, the key of an API, an app or a signature, a constant ending in `_KEY`. */
+const SECRET_NAME = /passw(?:or)?d|passphrase|pwd|pass\b|secret|token|bearer|credential|salt|(?:api|app|auth|private|access|encryption|signing|master|client|licen[cs]e)[_-]?key/i;
+const CONSTANT_KEY = /[A-Z0-9]_KEY\b/;
+/** A call that takes a user and a password as arguments without naming them: from its line to its closing parenthesis. */
+const LOGIN_CALL = /\b(?:new\s+(?:PDO|mysqli)|mysqli?_(?:real_)?connect|mysql_pconnect|pg_p?connect|oci_p?connect|sqlsrv_connect|ldap_bind|ftp_login|imap_open|ssh2_auth_password|getConnection)\s*\(/i;
+const depth = (s: string) => (s.match(/\(/g)?.length ?? 0) - (s.match(/\)/g)?.length ?? 0);
+
+/**
+ * A secret's name, then an `=`, `:`, `,` or `(` and a quoted value after it on the line: a value set, passed to a call
+ * (`define`, `putenv`, `env`, a setter) or put in an array. A line that only names one, with no quoted value after it, stays.
+ */
+function givesSecret(t: string): boolean {
+  const at = Math.min(SECRET_NAME.exec(t)?.index ?? Infinity, CONSTANT_KEY.exec(t)?.index ?? Infinity);
+  if (at === Infinity) return false;
+  const rest = t.slice(at), op = rest.search(/[=:,(]/);
+  return op >= 0 && /["'`]/.test(rest.slice(op));
+}
 /** A key or certificate block, and a line that is one long base64 run (the body of one, also cut into a string). */
 const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]*-----/;
 const PEM_END = /-----END [A-Z0-9 ]*-----/;
@@ -65,15 +82,20 @@ const BLOB = /^[\s"'`|>,-]*[A-Za-z0-9+/]{40,}={0,2}["'`,;\s\\+]*$/;
 
 /**
  * The lines (from 1) that may hold a secret: every line of a secret Valystrum found (line to endLine), every line from a
- * key or certificate block's BEGIN to its END (or to the end of the file), and every line that looks like a secret.
+ * key or certificate block's BEGIN to its END (or to the end of the file), every line of a login call to its closing
+ * parenthesis (at most 10 lines), and every line that looks like a secret. Better a line too many than part of a secret.
  */
 export function secretLines(lines: readonly string[], found: ReadonlyArray<{ line: number; endLine: number | null }>): Set<number> {
   const out = new Set<number>();
   for (const s of found) for (let n = Math.max(1, s.line); n <= Math.min(lines.length, Math.max(s.line, s.endLine ?? s.line)); n++) out.add(n);
-  let block = false;
+  let block = false, open = 0, left = 0;
   lines.forEach((t, i) => {
     if (PEM_BEGIN.test(t)) block = true;
-    if (block || BLOB.test(t) || SECRET_LINE.some((re) => re.test(t))) out.add(i + 1);
+    let call = false;
+    const login = LOGIN_CALL.exec(t);
+    if (login) { call = true; open = depth(t.slice(login.index)); left = 10; }
+    else if (open > 0 && left > 0) { call = true; open += depth(t); left--; }
+    if (block || call || BLOB.test(t) || givesSecret(t) || SECRET_LINE.some((re) => re.test(t))) out.add(i + 1);
     if (PEM_END.test(t)) block = false;
   });
   return out;

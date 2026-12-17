@@ -82,6 +82,34 @@ describe("the code around a finding", () => {
       assert.equal(codeWindow(`a\n${code}\nfinding`, at(3))!.startLine, 1, `not a secret: ${code}`);
     }
   });
+  it("stops before every way PHP code gives a password, key or token a value, in arrays, constants, calls and addresses", () => {
+    // Made up at run time: an address with a password in it is a secret to the scanners that read this file.
+    const address = ["\"mysql://root", "S3cret@db/app\";"].join(":");
+    for (const secret of [
+      "$config['db_password'] = 'S3cretPass123';", "$_ENV['API_KEY'] = 'abcd1234efgh5678';", "$cfg['Servers'][$i]['password'] = 'pma';",
+      "'password' => env('DB_PASSWORD', 'S3cretPass123'),", "define('AUTH_KEY', 'x\"9Fk2;pQ!vLm#Zr8@Tb');", "define('DB_PASSWORD', \"it's-S3cret\");",
+      "define('DB_PASSWORD', getenv('P') ?: 'fallback');", "$password = $_ENV['P'] ?? 'fallback';", "$password = 'my S3cret pass';",
+      "$pdo = new PDO($dsn,'root','pw');", "$db = mysqli_connect('localhost','root','pw');", "$mailer->setPassword('pw');", "putenv('DB_PASSWORD=pw');",
+      "curl_setopt($ch, CURLOPT_USERPWD, 'u:p');", `$url = ${address}`, "define( 'NONCE_KEY', 'put your unique phrase here' );", "define('LOGGED_IN_SALT', 'k');",
+      "$client = new Client(['token' => 'tk']);", "$apiKey = \"k\";",
+    ]) {
+      assert.equal(codeWindow(`a\nb\n${secret}\nfinding\nc`, at(4))!.startLine, 4, secret);
+      assert.equal(codeWindow(`a\n${secret}`, at(2)), null, `on its own line: ${secret}`);
+    }
+  });
+  it("stops before a login call over several lines, to its closing parenthesis", () => {
+    const text = ["$a = 1;", "$pdo = new PDO(", "    'mysql:host=db;dbname=app',", "    'root',", "    'pw'", ");", "$pdo->query($sql);"].join("\n");
+    assert.deepEqual(codeWindow(text, at(7)), { startLine: 7, lines: ["$pdo->query($sql);"] });
+    assert.equal(codeWindow(text, at(5)), null);
+  });
+  it("leaves ordinary PHP in, and reads a very long line in time", () => {
+    for (const code of ["$name = $request->input('name');", "echo htmlspecialchars($title);", "foreach ($rows as $key => $value) {", "$sort_key = 'name';", "$total = $price * 2;", "$stmt->bind_param('ss', $user, $password);"]) {
+      assert.equal(codeWindow(`a\n${code}\nfinding`, at(3))!.startLine, 1, `not a secret: ${code}`);
+    }
+    const started = Date.now();
+    codeWindow(`${"token = x, new PDO(a ://b:".repeat(40_000)}\nfinding`, at(2));
+    assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+  });
 });
 
 describe("the code a prompt may hold", () => {
