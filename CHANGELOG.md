@@ -3,7 +3,7 @@
 Versions follow [SemVer](https://semver.org). A version with an odd minor number (0.1.x, 0.3.x) is published as a
 pre-release, one with an even minor number as a release.
 
-## 0.4.0 (2026-12-16)
+## 0.4.0 (2026-12-17)
 
 Needs Valystrum platform v0.62.0 for the control labels and thumbs-down; with an older Valystrum they stay hidden. Check the fix and the agent tool work with any version that checks saved files.
 
