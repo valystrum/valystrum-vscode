@@ -47,12 +47,16 @@ export interface CodeWindow { startLine: number; lines: string[] }
 
 export const WINDOW = { around: 5, maxLines: 40, lineChars: 300 } as const;
 
-/** A line that looks like it holds a secret: the platform's own patterns (its security/secret-scanner.ts), and a key, password or token set to a literal. */
+/**
+ * A line that looks like it holds a secret: the platform's own patterns (its security/secret-scanner.ts), and a key,
+ * password or token set to a literal (also PHP's `'password' => '...'` and `define('DB_PASSWORD', '...')`).
+ */
 const SECRET_LINE: readonly RegExp[] = [
   /AKIA[0-9A-Z]{16}/, /gh[posru]_[0-9A-Za-z]{36,}/, /sk_live_[0-9A-Za-z]{24,}/, /AIza[0-9A-Za-z_-]{35}/, /xox[baprs]-[0-9A-Za-z-]{10,}/,
   /eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/, /AccountKey=|SharedAccessKey=|[?&]sig=[A-Za-z0-9%+/]{40,}/i,
   /PRIVATE KEY|"private_key"\s*:/i,
-  /(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|client[_-]?secret|credential)\w*["']?\s*[:=]\s*(?:["'`][^"'`\s]{6,}|[^\s"'`(),;]{12,}\s*$)/i,
+  /(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|client[_-]?secret|credential)\w*["']?\s*[:=]>?\s*(?:["'`][^"'`\s]{6,}|[^\s"'`(),;]{12,}\s*$)/i,
+  /\bdefine\s*\(\s*["']\w{0,64}?(?:pass|pwd|secret|token|key|salt|credential)\w{0,64}["']\s*,\s*["'][^"']{6}/i,
 ];
 /** A key or certificate block, and a line that is one long base64 run (the body of one, also cut into a string). */
 const PEM_BEGIN = /-----BEGIN [A-Z0-9 ]*-----/;

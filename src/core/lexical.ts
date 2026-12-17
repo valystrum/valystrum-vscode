@@ -6,10 +6,11 @@
 
 /**
  * "code": between tokens, where a comment may start. "jsx_children": between a JSX element's tags, where a `//` line would
- * be shown as text. "line_comment": the line ends inside a line comment. "comment": inside a block comment. "string":
- * inside a string, template literal, text block, heredoc or block scalar, where a comment would become part of the text.
+ * be shown as text. "markup": in a PHP file's HTML, outside `<?php ?>`, where a comment would be shown on the page.
+ * "line_comment": the line ends inside a line comment. "comment": inside a block comment. "string": inside a string,
+ * template literal, text block, heredoc or block scalar, where a comment would become part of the text.
  */
-export type LineState = "code" | "jsx_children" | "line_comment" | "comment" | "string" | "unknown";
+export type LineState = "code" | "jsx_children" | "markup" | "line_comment" | "comment" | "string" | "unknown";
 
 export interface LineStates {
   /** The state before each line's first character. */
@@ -41,7 +42,7 @@ interface Clike {
 
 const C: Clike = { lineComments: ["//"], quotes: "\"'" };
 const HCL: Clike = { lineComments: ["#", "//"], quotes: "\"", heredoc: true };
-const LEXERS: Record<string, Clike | "yaml" | "dockerfile"> = {
+const LEXERS: Record<string, Clike | "yaml" | "dockerfile" | "php"> = {
   javascript: { ...C, js: true, jsx: true },
   javascriptreact: { ...C, js: true, jsx: true },
   typescript: { ...C, js: true },
@@ -54,6 +55,7 @@ const LEXERS: Record<string, Clike | "yaml" | "dockerfile"> = {
   terraform: HCL, hcl: HCL,
   yaml: "yaml", dockercompose: "yaml", "github-actions-workflow": "yaml", "azure-pipelines": "yaml",
   dockerfile: "dockerfile",
+  php: "php",
 };
 
 /** The editor language ids this follows. */
@@ -66,6 +68,7 @@ export function lineStates(languageId: string, lines: readonly string[]): LineSt
   const clean = lines.map((t) => t.replace(/\r$/, ""));
   if (l === "yaml") return yamlStates(clean);
   if (l === "dockerfile") return dockerStates(clean);
+  if (l === "php") return phpStates(clean);
   return clikeStates(clean, l);
 }
 
@@ -216,6 +219,74 @@ function yamlStates(lines: readonly string[]): LineStates {
       const keyed = /^(?:"[^"]*"|'[^']*'|[^\s"'#][^:#]*?):\s/.test(rest);
       plain = opens ? null : keyed ? lead.length : indentOf(line);
     }
+  }
+  return { start, end, continued };
+}
+
+/**
+ * PHP: the file is the page's HTML until `<?php` or `<?=`, and again after `?>`, which also ends a `//` or `#` comment (a
+ * brace left open in between stays open). Strings in either quote and in backticks go on over lines, with code in `{$ }`
+ * and `${ }` inside double quotes and backticks; a heredoc or nowdoc ends at the line that starts with its word, and the
+ * code goes on after the word. `#[` opens an attribute, not a comment. A short open tag (`<?`, also `<?xml`, which is the
+ * page's text only while short tags are off) and the data after `__halt_compiler` are not followed.
+ */
+function phpStates(lines: readonly string[]): LineStates {
+  const start: LineState[] = [], end: LineState[] = [], continued: boolean[] = [];
+  /** Double-quoted strings and backticks, and the code in `{$ }` inside them, over the file's own code. */
+  const stack: Array<{ k: "quote"; q: string } | { k: "code"; depth: number }> = [];
+  let html = true, block = false, single = false, unknown = false;
+  let heredoc: string | null = null;
+  const state = (): LineState => (unknown ? "unknown" : html ? "markup" : block ? "comment" : single || heredoc !== null || stack.length > 0 ? "string" : "code");
+  for (const line of lines) {
+    start.push(state());
+    let i = 0, lineComment = false;
+    if (heredoc !== null && !unknown) {
+      const indent = /^[ \t]*/.exec(line)![0].length;
+      if (!line.startsWith(heredoc, indent) || /[\w\x80-\uffff]/.test(line.charAt(indent + heredoc.length))) { end.push(state()); continued.push(false); continue; }
+      i = indent + heredoc.length;
+      heredoc = null;
+    }
+    for (; i < line.length && !unknown; i++) {
+      const c = line[i]!, two = line.slice(i, i + 2);
+      if (html) {
+        const at = line.indexOf("<?", i);
+        if (at < 0) break;
+        const tag = /^<\?(?:php(?=\s|$)|=)/i.exec(line.slice(at, at + 6));
+        if (!tag) { unknown = true; break; }
+        html = false; i = at + tag[0].length - 1; continue;
+      }
+      if (block) { const e = line.indexOf("*/", i); if (e < 0) break; block = false; i = e + 1; continue; }
+      if (single) { if (c === "\\") i++; else if (c === "'") single = false; continue; }
+      const top = stack.at(-1);
+      if (top?.k === "quote") {
+        if (c === "\\") i++;
+        else if (c === top.q) stack.pop();
+        else if (two === "{$" || two === "${") { stack.push({ k: "code", depth: 0 }); i++; }
+        continue;
+      }
+      // Code: the file's own, or inside `{$ }`, where a `?>` cannot be followed.
+      if (two === "?>") { if (top) { unknown = true; break; } html = true; i++; continue; }
+      if (two === "//" || (c === "#" && line[i + 1] !== "[")) {
+        const e = line.indexOf("?>", i);
+        if (e < 0) { lineComment = true; break; }
+        if (top) { unknown = true; break; }
+        html = true; i = e + 1; continue;
+      }
+      if (two === "/*") { block = true; i++; continue; }
+      if (c === "'") { single = true; continue; }
+      if (c === "\"" || c === "`") { stack.push({ k: "quote", q: c }); continue; }
+      if (line.startsWith("<<<", i)) {
+        const m = /^<<<[ \t]*(["']?)([A-Za-z_\x80-\uffff][\w\x80-\uffff]*)\1$/.exec(line.slice(i));
+        if (!m) { unknown = true; break; }
+        heredoc = m[2]!;
+        break;
+      }
+      if (c === "_" && line.slice(i, i + 15).toLowerCase() === "__halt_compiler") { unknown = true; break; }
+      if (top && c === "{") top.depth++;
+      else if (top && c === "}") { if (top.depth > 0) top.depth--; else stack.pop(); }
+    }
+    end.push(lineComment && !unknown ? "line_comment" : state());
+    continued.push(false);
   }
   return { start, end, continued };
 }

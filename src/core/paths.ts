@@ -37,10 +37,16 @@ export function isRepositoryPath(path: string): boolean {
 
 /**
  * The languages and formats the rule packs have rules for (ADR-0220, known limits): JavaScript and TypeScript, Python,
- * Java, Go, C#, Scala, and Trivy's infrastructure formats. A file of another kind is not sent: there is nothing to find.
+ * Java, Go, C#, Scala, PHP, and Trivy's infrastructure formats. A file of another kind is not sent: there is nothing to
+ * find. PHP is what the scanner reads as PHP (ADR-0228's amendment): `.php`, `.phtml`, `.tpl`, and a script whose `#!`
+ * line names php; never `.inc`, `.module` or `.php5` to `.php8`, which it reads as nothing.
  */
-const CODE = /\.(js|jsx|mjs|cjs|ts|tsx|mts|cts|py|java|go|cs|scala|sc|tf|ya?ml)$/i;
+const CODE = /\.(js|jsx|mjs|cjs|ts|tsx|mts|cts|py|java|go|cs|scala|sc|php|phtml|tpl|tf|ya?ml)$/i;
 const DOCKERFILE = /(^|\/)(Dockerfile|Containerfile)(\.[^/]*)?$/i;
+/** A name with no extension (`bin/console`, `artisan`), and no dot file: a script, if its first line says so. */
+const NO_EXTENSION = /(^|\/)[^./]+$/;
+/** The scanner's own test (its sast/server.py): in the file's first 256 characters, the first interpreter a `#!` first line names is php. */
+const isPhpScript = (text: string) => /^#![^\n]*?\b(python|node|php)/.exec(text.slice(0, 256))?.[1] === "php";
 
 export const isScannableName = (path: string) => CODE.test(path) || DOCKERFILE.test(path);
 
@@ -64,13 +70,21 @@ export function packagesMayGo(at: { rel: string; repository: boolean; credential
   return at !== null && at.repository && !at.credentials && !at.nested && !inExcludedFolder(at.rel, excludedFolders);
 }
 
-/** Why this file is not sent, or null when it may be. `text` is the saved file's content, read only after the name checks pass. */
-export function skipReason(relPath: string, excludedFolders: readonly string[], read: () => string): Skip | null {
+/** Why this file is not sent by its path alone, or null when its text must be read to say (a name without an extension may be a PHP script). */
+export function skipByName(relPath: string, excludedFolders: readonly string[]): Skip | null {
   if (!isRepositoryPath(relPath)) return "bad_path";
   if (isSecretFileName(relPath)) return "secret_name";
   if (inExcludedFolder(relPath, excludedFolders)) return "excluded_folder";
-  if (!isScannableName(relPath)) return "not_scannable";
+  if (!isScannableName(relPath) && !NO_EXTENSION.test(relPath)) return "not_scannable";
+  return null;
+}
+
+/** Why this file is not sent, or null when it may be. `text` is the saved file's content, read only after the name checks pass. */
+export function skipReason(relPath: string, excludedFolders: readonly string[], read: () => string): Skip | null {
+  const byName = skipByName(relPath, excludedFolders);
+  if (byName) return byName;
   const text = read();
+  if (!isScannableName(relPath) && !isPhpScript(text)) return "not_scannable";
   if (text.trim().length === 0) return "empty";
   if (text.includes("\u0000")) return "binary";
   if (new TextEncoder().encode(text).length > LIMITS.fileBytes) return "too_large";

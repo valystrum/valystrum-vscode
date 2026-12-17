@@ -280,6 +280,30 @@ test("Scan changed files sends what git says changed", async () => {
   assert.ok(scans.length > before);
 });
 
+test("PHP: a .php file and a script whose #! line names php are sent, a .inc file and another script are not", async () => {
+  const php: Record<string, string> = { "src/page.php": "<?php\necho $_GET['q'];\n", "bin/console": "#!/usr/bin/env php\n<?php\nrun($argv);\n" };
+  const other: Record<string, string> = { "bin/build": "#!/bin/sh\necho php\n", "src/legacy.inc": "<?php\neval($x);\n" };
+  await fsp.mkdir(join(FIXTURE, "bin"), { recursive: true });
+  for (const [rel, text] of Object.entries({ ...php, ...other })) await fsp.writeFile(join(FIXTURE, ...rel.split("/")), text);
+  const before = (await calls("/api/ide/scan")).length;
+  try {
+    // The editor reads both as PHP, so Not a problem here writes PHP's comment in them.
+    for (const rel of Object.keys(php)) assert.equal((await vscode.workspace.openTextDocument(file(rel))).languageId, "php", rel);
+    await vscode.commands.executeCommand("git.refresh");
+    const sent = await waitFor("both PHP files sent", async () => {
+      await vscode.commands.executeCommand("valystrum.scanChanged");
+      await new Promise((r) => setTimeout(r, 500));
+      const paths: string[] = (await calls("/api/ide/scan")).slice(before).flatMap((x) => x.body.files.map((f: { path: string }) => f.path));
+      return Object.keys(php).every((p) => paths.includes(p)) ? paths : undefined;
+    }, 12000);
+    for (const rel of Object.keys(other)) assert.ok(!sent.includes(rel), rel);
+  } finally {
+    await fsp.rm(join(FIXTURE, "bin"), { recursive: true, force: true });
+    for (const rel of ["src/page.php", "src/legacy.inc"]) await fsp.rm(join(FIXTURE, ...rel.split("/")), { force: true });
+    await vscode.commands.executeCommand("git.refresh");
+  }
+});
+
 test("vulnerable packages are underlined on their line, from names and versions only", async () => {
   // (set up before the first sign-in: an answer is remembered for hours, so the first check of this file must already see it)
   await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(file("package.json")));

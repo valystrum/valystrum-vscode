@@ -73,7 +73,7 @@ describe("the code around a finding", () => {
   });
   it("stops before a line that looks like a secret by its content", () => {
     const made = (prefix: string, n: number) => `${prefix}${"a".repeat(n)}`;
-    for (const secret of [`const key = "${made("AKIA", 0)}ABCDEFGHIJKLMNOP";`, `token: ${made("ghp_", 36)}`, "password = \"hunter22\"", "DB_PASSWORD: s3cr3tP4ssw0rd!x", "  \"private_key\": \"...\",", `auth = "${made("eyJ", 10)}.${made("eyJ", 10)}.${"b".repeat(12)}"`, `    '${body}' +`]) {
+    for (const secret of [`const key = "${made("AKIA", 0)}ABCDEFGHIJKLMNOP";`, `token: ${made("ghp_", 36)}`, "password = \"hunter22\"", "DB_PASSWORD: s3cr3tP4ssw0rd!x", "  \"private_key\": \"...\",", "    'password' => 'hunter22',", "define( 'DB_PASSWORD', 'hunter22' );", "define('AUTH_KEY', 'put your unique phrase here');",`auth = "${made("eyJ", 10)}.${made("eyJ", 10)}.${"b".repeat(12)}"`, `    '${body}' +`]) {
       const w = codeWindow(`a\nb\n${secret}\nfinding\nc`, at(4))!;
       assert.equal(w.startLine, 4, secret);
       assert.equal(codeWindow(`a\n${secret}`, at(2)), null, `on its own line: ${secret}`);

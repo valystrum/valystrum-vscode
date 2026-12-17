@@ -18,7 +18,7 @@ import { fetchHttp, type Http } from "../core/http.ts";
 import { isQuiet, noticeText, plainLabel, resolveFinding, since, type Context, type Finding } from "../core/model.ts";
 import { PackageChecker, isMalicious, licenceNote, packageShown, worstSeverity } from "../core/package-checker.ts";
 import { isManifest, linesNotRead, lockedRanges, packageKey, readPackages, type PackageRef } from "../core/packages.ts";
-import { inExcludedFolder, inNestedRepository, isSecretFileName, packagesMayGo, savedText, skipReason, type Skip } from "../core/paths.ts";
+import { inExcludedFolder, inNestedRepository, isSecretFileName, packagesMayGo, savedText, skipByName, skipReason, type Skip } from "../core/paths.ts";
 import { sessionStale, supports, type Phase2Feature } from "../core/phase2.ts";
 import { credentialsSentence, isCommitId } from "../core/repo.ts";
 import { RepoController } from "../core/repo-controller.ts";
@@ -618,8 +618,8 @@ export class Controller implements vscode.Disposable {
       const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === p.uri.toString());
       // What is typed and not saved is sent only by Scan this file, never by this command.
       const read = async () => text ??= await savedText(open, async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(p.uri)));
-      // The name and size checks come first and do not read the file; a file that is not sent is never read.
-      const pre = skipReason(p.rel, this.settings.excludedFolders, () => "x");
+      // The name checks come first and do not read the file: a file its name rules out is never read (one without an extension is read for its #! line).
+      const pre = skipByName(p.rel, this.settings.excludedFolders);
       if (pre) { leaveOut(p.rel, { kind: pre, why: SKIP_WHY[pre] }); continue; }
       try { await read(); } catch {
         // A folder git lists as a whole (another repository inside this one) is not a file of this one.
@@ -633,7 +633,7 @@ export class Controller implements vscode.Disposable {
     }
     const notSent = unsent.length ? ` Not sent: ${unsent.slice(0, 3).join(", ")}${unsent.length > 3 ? ` and ${unsent.length - 3} more` : ""}.` : "";
     if (files.length === 0 && current > 0) { note(`Valystrum: ${current === 1 ? "the changed file is" : `all ${current} changed files it can send are`} already checked as ${current === 1 ? "it is" : "they are"} now.${notSent}`); return; }
-    if (files.length === 0) { void info(unsent.length ? `Valystrum: none of the changed files can be sent.${notSent}` : "Valystrum: there are no changed files to scan (only JavaScript, TypeScript, Python, Java, Go, C#, Scala, Terraform, YAML and Docker files are checked)."); return; }
+    if (files.length === 0) { void info(unsent.length ? `Valystrum: none of the changed files can be sent.${notSent}` : "Valystrum: there are no changed files to scan (only JavaScript, TypeScript, Python, Java, Go, C#, Scala, PHP, Terraform, YAML and Docker files are checked)."); return; }
     for (const f of this.folders.values()) f.scan.enqueueNow(files.filter((x) => x.f === f).map((x) => ({ path: x.path, content: x.content })));
     if (skipped) void info(`Valystrum: scanning the first ${MAX_CHANGED_FILES} changed files; ${skipped} more were left out. Run it again for the rest.${notSent}`);
     else if (notSent) note(`Valystrum: scanning ${files.length === 1 ? "1 changed file" : `${files.length} changed files`}.${notSent}`);
@@ -958,7 +958,7 @@ export class Controller implements vscode.Disposable {
         const file: AgentFile = { path: hit.rel, state: "not_sent", findings: [] };
         files.push(file);
         // As Scan changed files: the name and folder first, then the saved text, then every rule a save follows.
-        const byName = skipReason(hit.rel, this.settings.excludedFolders, () => "x");
+        const byName = skipByName(hit.rel, this.settings.excludedFolders);
         if (byName) { file.why = SKIP_WHY[byName]; continue; }
         const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
         // Before anything is read: the size on disk, and that the path is the file's own (never read a secret by another name).
@@ -1035,7 +1035,7 @@ export class Controller implements vscode.Disposable {
     const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === uri.toString());
     let saved: string | null = null;
     const plain = () => Promise.resolve(vscode.workspace.fs.stat(uri)).then((s) => !(s.type & vscode.FileType.SymbolicLink) && !!(s.type & vscode.FileType.File), () => false);
-    if (finding.kind !== "secret" && !skipReason(finding.file, this.settings.excludedFolders, () => "x") && !open?.isDirty && (await plain())) {
+    if (finding.kind !== "secret" && !skipByName(finding.file, this.settings.excludedFolders) && !open?.isDirty && (await plain())) {
       try { saved = await savedText(open, async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(uri))); } catch { saved = null; }
       if (saved !== null && (await this.skip(f, uri, finding.file, () => saved!))) saved = null;
     }
@@ -1113,7 +1113,7 @@ export class Controller implements vscode.Disposable {
     if (!hit || !this.settings.scanOnSave) return;
     this.savedThisSession.set(doc.uri.toString(), doc.uri);
     // A file never sent by its name or folder is not read either.
-    if (skipReason(hit.rel, this.settings.excludedFolders, () => "x")) return;
+    if (skipByName(hit.rel, this.settings.excludedFolders)) return;
     // The saved text, taken before the first wait: what is typed after the save is not sent with it.
     const text = doc.getText();
     void (async () => {
@@ -1224,8 +1224,8 @@ export class Controller implements vscode.Disposable {
     const key = `${open && !open.isDirty ? `v${open.version}` : `g${f.changes.listGeneration}`}\n${this.settings.excludedFolders.join("\n")}`;
     let c = f.checks.get(rel);
     if (c?.key !== key) {
-      // The name and the folder first: a file that is never sent is not read for this either.
-      const byName = skipReason(rel, this.settings.excludedFolders, () => "x");
+      // The name and the folder first: a file they rule out is not read for this either.
+      const byName = skipByName(rel, this.settings.excludedFolders);
       let text: string | null = null;
       if (!byName) try { text = await savedText(open, async () => new TextDecoder().decode(await vscode.workspace.fs.readFile(uri))); } catch { text = null; }
       if (text === null && !byName && ((await Promise.resolve(vscode.workspace.fs.stat(uri)).then((st) => st.type, () => 0)) & vscode.FileType.Directory)) return null;

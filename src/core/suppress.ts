@@ -16,7 +16,7 @@ const HASH: CommentStyle = { open: "#", close: "" };
 export const JSX_COMMENT: CommentStyle = { open: "{/*", close: "*/}" };
 /** The languages the checks have rules for (paths.ts: isScannableName), by the editor's language id. */
 const STYLES: Record<string, CommentStyle> = {
-  javascript: SLASH, javascriptreact: SLASH, typescript: SLASH, typescriptreact: SLASH, java: SLASH, scala: SLASH, go: SLASH, csharp: SLASH,
+  javascript: SLASH, javascriptreact: SLASH, typescript: SLASH, typescriptreact: SLASH, java: SLASH, scala: SLASH, go: SLASH, csharp: SLASH, php: SLASH,
   python: HASH, terraform: HASH, hcl: HASH, yaml: HASH, dockercompose: HASH, "github-actions-workflow": HASH, "azure-pipelines": HASH, dockerfile: HASH,
 };
 
@@ -51,9 +51,12 @@ export function checkSuppressionReason(text: string): string | undefined {
   return undefined;
 }
 
-/** A reason made safe to put inside a comment: one line (no break of any kind), and in a block comment no `*\/` to close it. */
+/**
+ * A reason made safe to put inside a comment: one line (no break of any kind), no `?>` (in PHP it ends a `//` comment and
+ * the code, and the rest of the line would be shown on the page), and in a block comment no `*\/` to close it.
+ */
 export function cleanReason(text: string, style: CommentStyle): string {
-  let t = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, REASON_MAX);
+  let t = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, REASON_MAX).replace(/\?>/g, "? >");
   if (style.close) t = t.replace(/\*\//g, "* /");
   return t;
 }
@@ -76,7 +79,7 @@ export const hasMarker = (line: string | undefined, marker: string): boolean => 
 /** A line that is a comment and nothing else (C#'s `#pragma` and `#region` count: nothing may come between them and the code either). */
 const COMMENT_LINE = /^\s*(?:\/\/|#|\/\*|\{\s*\/\*)/;
 /** A comment that tells a tool about the line below it (or the code from here on), by the tool's own words. */
-const DIRECTIVE = /^\s*(?:\/\/|#|\/\*|\{\s*\/\*)\s*(?:nosem|trivy:|tfsec:|eslint|@ts-|ts-|tslint:|prettier-ignore|biome-ignore|deno-lint|istanbul|c8\s|v8\s|noqa|type:\s*ignore|pylint:|pyright:|mypy:|fmt:|isort:|#?\s*nosec|#?\s*pragma|nolint|go:|\+build|lint:|hadolint|checkov:|kics|yamllint|noinspection|resharper|sonar|nosonar|codeql|lgtm|coverage:|webpackIgnore|@vite-ignore)/i;
+const DIRECTIVE = /^\s*(?:\/\/|#|\/\*\*?|\{\s*\/\*)\s*(?:nosem|trivy:|tfsec:|eslint|@ts-|ts-|tslint:|prettier-ignore|biome-ignore|deno-lint|istanbul|c8\s|v8\s|noqa|type:\s*ignore|pylint:|pyright:|mypy:|fmt:|isort:|#?\s*nosec|#?\s*pragma|nolint|go:|\+build|lint:|hadolint|checkov:|kics|yamllint|noinspection|resharper|sonar|nosonar|codeql|lgtm|coverage:|webpackIgnore|@vite-ignore|phpcs:|@phpstan-|@psalm-)/i;
 const TRIVY = /^\s*#\s*(?:trivy|tfsec):ignore:/i;
 /** Opengrep reads a `nosemgrep` on the line above only when nothing but punctuation and space comes before it. */
 const NOSEM_ABOVE = /^[^A-Za-z0-9]*\snosem(?:grep)?\b(:?)[ \t]?(.*)$/i;
@@ -150,6 +153,7 @@ export function placeSuppression(o: { languageId: string; lines: readonly string
   if (hasMarker(line, o.marker)) return already;
   const state = states.start[o.at];
   if (state === "string") return { ok: false, message: `the finding's line is inside a string (a template literal, a multi-line string, a heredoc or a YAML block), where a comment would become part of the text, ${NOTHING}` };
+  if (state === "markup") return { ok: false, message: `the finding's line is in the page's HTML, outside the PHP code, where a comment would be shown on the page, ${NOTHING}` };
   if ((state !== "code" && state !== "jsx_children") || (o.at > 0 && states.continued[o.at - 1])) return { ok: false, message: `the extension cannot tell safely where a comment may go on this line, ${NOTHING}` };
   const form = state === "jsx_children" ? JSX_COMMENT : style;
   const nosem = o.marker.startsWith("nosemgrep:");

@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { describe, it } from "node:test";
-import { batches, ignoreAnswer, sameFolder, inNestedRepository, packagesMayGo, savedText, isRepositoryPath, isScannableName, isSecretFileName, skipReason } from "../../src/core/paths.ts";
+import { batches, ignoreAnswer, sameFolder, inNestedRepository, packagesMayGo, savedText, isRepositoryPath, isScannableName, isSecretFileName, skipByName, skipReason } from "../../src/core/paths.ts";
 
 describe("files that are secrets by name are never read", () => {
   for (const n of [".env", ".env.local", "prod.env", ".envrc", "server.pem", "id_rsa", "a/b/key.p12", ".npmrc", "kubeconfig", "dev.kubeconfig", "service-account-prod.json", "terraform.tfstate", "prod.tfvars", "credentials.json", "secrets.yaml", "x.secret"]) {
@@ -25,8 +25,27 @@ describe("paths", () => {
 
 describe("what is worth sending", () => {
   it("is the languages of the rule packs and the infrastructure formats", () => {
-    for (const n of ["a.ts", "a.tsx", "a.js", "a.py", "A.java", "a.go", "a.cs", "a.scala", "main.tf", "k8s/deploy.yaml", "Dockerfile", "docker/Dockerfile.prod", "a.mjs"]) assert.ok(isScannableName(n), n);
-    for (const n of ["a.md", "a.json", "a.png", "a.rb", "a.php", "a.rs", "a.c", "package.json", "a.min.css"]) assert.ok(!isScannableName(n), n);
+    for (const n of ["a.ts", "a.tsx", "a.js", "a.py", "A.java", "a.go", "a.cs", "a.scala", "main.tf", "k8s/deploy.yaml", "Dockerfile", "docker/Dockerfile.prod", "a.mjs", "a.php", "A.PHP", "views/page.phtml", "t/home.tpl", "resources/views/home.blade.php"]) assert.ok(isScannableName(n), n);
+    for (const n of ["a.md", "a.json", "a.png", "a.rb", "a.rs", "a.c", "package.json", "a.min.css", "a.inc", "a.module", "a.php5", "a.php7", "a.php8", "a.php.bak"]) assert.ok(!isScannableName(n), n);
+  });
+  it("is a PHP script without an extension by its #! line, as the scanner reads it", () => {
+    const php = () => "#!/usr/bin/env php\n<?php\necho 1;\n";
+    assert.equal(skipReason("bin/console", [], php), null);
+    assert.equal(skipReason("artisan", [], () => "#!/usr/bin/php8.3 -q\r\n<?php\n"), null);
+    assert.equal(skipByName("bin/console", []), null, "its name alone does not decide");
+    for (const [path, text] of [["bin/run", "#!/bin/sh\necho php\n"], ["bin/run", "<?php\necho 1;\n"], ["bin/run", "# php\n"], ["bin/run", "#!/usr/bin/env python3\n# php\n"], ["bin/run", "\n#!/usr/bin/env php\n"], ["LICENSE", "MIT License\n"], ["bin/run", ""], ["bin/run", "\u0000\u0001ELF"]] as const) {
+      assert.equal(skipReason(path, [], () => text), "not_scannable", JSON.stringify(text));
+    }
+    assert.equal(skipReason("bin/run", [], () => "#!/usr/bin/env php\n\u0000"), "binary");
+    assert.equal(skipReason("legacy.inc", [], php), "not_scannable", "a name the scanner reads as nothing, whatever its first line");
+    assert.equal(skipReason(".php_cs", [], php), "not_scannable", "a dot file is not a script without an extension");
+  });
+  it("decides by name alone what a name can decide", () => {
+    assert.equal(skipByName("src/a.php", []), null);
+    assert.equal(skipByName("src/a.md", []), "not_scannable");
+    assert.equal(skipByName("id_rsa", []), "secret_name");
+    assert.equal(skipByName("vendor/bin/phpunit", ["vendor"]), "excluded_folder");
+    assert.equal(skipByName("../bin/console", []), "bad_path");
   });
   it("skips excluded folders at any depth, a large file, a binary file, a generated file and an empty one", () => {
     const ok = () => "const a = 1;\n";
@@ -46,7 +65,12 @@ describe("what is worth sending", () => {
     let reads = 0;
     skipReason("src/a.md", [], () => { reads++; return ""; });
     skipReason("node_modules/a.ts", ["node_modules"], () => { reads++; return ""; });
+    skipReason("credentials", [], () => { reads++; return ""; });
+    skipReason("vendor/bin/phpunit", ["vendor"], () => { reads++; return ""; });
+    skipReason("a.inc", [], () => { reads++; return ""; });
     assert.equal(reads, 0);
+    skipReason("bin/console", [], () => { reads++; return ""; });
+    assert.equal(reads, 1, "a file without an extension is read for its first line");
   });
 });
 

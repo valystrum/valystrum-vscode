@@ -13,7 +13,7 @@ const insert = (languageId: string, marker: string, reason: string, lineText = "
 
 describe("the comment above a finding", () => {
   it("is written with // in the languages with rules that use it", () => {
-    for (const id of ["typescript", "javascript", "typescriptreact", "javascriptreact", "java", "go", "csharp", "scala"]) {
+    for (const id of ["typescript", "javascript", "typescriptreact", "javascriptreact", "java", "go", "csharp", "scala", "php"]) {
       assert.equal(insert(id, "nosemgrep: rule.id", "input is a constant here"), "    // nosemgrep: rule.id -- input is a constant here\n", id);
     }
   });
@@ -28,7 +28,7 @@ describe("the comment above a finding", () => {
     assert.equal(insert("typescript", "nosemgrep: r", "ok", "", "\r\n"), "// nosemgrep: r -- ok\r\n");
   });
   it("is not written in a file with no comment form, or of a language the checks have no rules for", () => {
-    for (const id of ["json", "plaintext", "csv", "unknown-language", "rust", "php", "kotlin", "sql", "html", "xml", "ruby", "shellscript", "markdown", "constructor", "__proto__"]) assert.equal(commentStyleOf(id), null, id);
+    for (const id of ["json", "plaintext", "csv", "unknown-language", "rust", "kotlin", "sql", "html", "xml", "ruby", "shellscript", "markdown", "blade", "smarty", "constructor", "__proto__"]) assert.equal(commentStyleOf(id), null, id);
   });
   it("is written in exactly the languages whose text the extension can read for it", () => {
     assert.deepEqual([...LEXED_LANGUAGES].sort(), LEXED_LANGUAGES.filter((id) => commentStyleOf(id)).sort());
@@ -56,6 +56,9 @@ describe("the reason in the comment", () => {
     assert.equal(cleanReason("x */} <script>", JSX_COMMENT), "x * /} <script>");
     const r = suppressionInsert({ style: JSX_COMMENT, marker: "nosemgrep: r", reason: "x */} y", lineText: "", eol: "\n" });
     assert.ok(r.ok && r.text.indexOf("*/") === r.text.lastIndexOf("*/"));
+  });
+  it("cannot end PHP's code: a ?> ends a // comment and everything after it is page output", () => {
+    assert.equal(cleanReason("fine ?> <b>shown</b>", line), "fine ? > <b>shown</b>");
   });
   it("that is empty after cleaning adds nothing", () => {
     assert.equal(suppressionInsert({ style: line, marker: "nosemgrep: r", reason: "\u200b\n", lineText: "", eol: "\n" }).ok, false);
@@ -141,6 +144,67 @@ describe("where the comment goes", () => {
     refused(place("dockerfile", "# hadolint ignore=DL3008\nRUN apt-get install -y curl", 1, "trivy:ignore:AVD-DS-0029"), directive);
     refused(place("terraform", "# nosemgrep: rule-a\nresource \"x\" \"y\" {", 1, "trivy:ignore:AVD-1"), directive);
     refused(place("yaml", "# yamllint disable-line rule:line-length\nkey: a plain value\n  that goes on", 1), directive);
+  });
+
+  describe("in PHP", () => {
+    const php = (text: string, at: number, marker?: string) => place("php", text, at, marker);
+    const html = /in the page's HTML/;
+    it("is a // line inside the PHP code, never on a line of the page's HTML", () => {
+      assert.deepEqual(edit(php("<?php\n\n  $db->query($sql);", 2)), { line: 2, replace: false, text: "  // nosemgrep: rule-b -- only test data\n", how: "above" });
+      refused(php("<?php eval($x);", 0), html);
+      const page = "<!doctype html>\n<html>\n<body>\n  <p><?= $_GET['q'] ?></p>\n  # not a comment: text on the page\n  <?php echo $_GET['q']; ?>\n</body>";
+      for (let at = 0; at < 7; at++) refused(php(page, at), html);
+      refused(php("#!/usr/bin/env php\n<?php\neval($argv[1]);", 1), html); // a script's #! line is not PHP code
+      assert.equal(edit(php("#!/usr/bin/env php\n<?php\neval($argv[1]);", 2)).how, "above");
+    });
+    it("follows ?> out of the code and <?php back in, also with an open brace in between", () => {
+      const loop = "<?php foreach ($rows as $r) { ?>\n  <td><?php echo $r['name']; ?></td>\n<?php\n  echo $r[$_GET['c']];\n} ?>\n<p>after</p>";
+      refused(php(loop, 1), html);
+      refused(php(loop, 2), html);
+      assert.equal(edit(php(loop, 3)).text, "  // nosemgrep: rule-b -- only test data\n");
+      refused(php(loop, 5), html);
+      refused(php("<?php\n// see ?> this ends the code\neval($x);", 2), html); // a ?> ends a // comment and the code
+      refused(php("<?php\n# see ?>\neval($x);", 2), html); // and a # comment
+      assert.equal(edit(php("<?php\n$a = \"?>\"; $b = '?>'; /* ?>\n */\neval($x);", 3)).how, "above", "not in a string or a block comment");
+    });
+    it("is refused inside a string over lines, a heredoc or a nowdoc, and goes on after its closing word", () => {
+      const string = /inside a string/;
+      const heredoc = "<?php\n$q = <<<SQL\nSELECT * FROM t WHERE id = {$id}\nSQLITE is not the end\nSQL;\n$db->query($q);";
+      for (const at of [2, 3, 4]) refused(php(heredoc, at), string);
+      assert.equal(edit(php(heredoc, 5)).how, "above");
+      const nowdoc = "<?php\nfunction q() {\n    return <<<'EOT'\n        it's $not \"code\" ?>\n        EOT . \"x\n        y\";\n}\nrun(q());";
+      for (const at of [3, 4, 5]) refused(php(nowdoc, at), string);
+      assert.equal(edit(php(nowdoc, 7)).how, "above", "an indented closing word, then a string that goes on, is followed");
+      assert.equal(edit(php("<?php\n$q = <<<\"A\"\n  a\n  A;\nrun($q);", 4)).how, "above");
+      refused(php("<?php\n$s = 'it\\'s\nmore';\neval($x);", 2), string);
+      refused(php("<?php\n$s = \"a {$row[\"k\"]}\nb\";\neval($x);", 2), string);
+      assert.equal(edit(php("<?php\n$s = \"{$row[\"name\"]} and ${a} and {$o->f('}')}\";\neval($x);", 2)).how, "above", "braces and quotes inside {$...}");
+      assert.equal(edit(php("<?php\n$s = \"{$a['\"']} and ${b[\"}\"]} and {$o->{$p}['\"']}\";\neval($x);", 2)).how, "above", "a quote inside {$...} does not end the string");
+      refused(php("<?php\n$out = `ls\n$dir`;\neval($x);", 2), string);
+    });
+    it("reads #[ as an attribute and # as a comment", () => {
+      assert.deepEqual(edit(php("<?php\nclass A {\n    #[Route('/a#b', methods: ['GET'])]\n    public function show($id) { return eval($id); }\n}", 3)), { line: 3, replace: false, text: "    // nosemgrep: rule-b -- only test data\n", how: "above" });
+      refused(php("<?php\n#[Text('first\nsecond')]\nfunction f() {}", 2), /inside a string/);
+      assert.equal(edit(php("<?php\n# it's a comment, not a string\neval($x);", 2)).how, "above");
+      assert.equal(edit(php("<?php\n# nosemgrep: rule-a\neval($x);", 2)).text, "# nosemgrep: rule-a, rule-b -- rule-b: only test data");
+      assert.equal(edit(php("<?php\n/** @var string */\neval($x);", 2)).how, "above");
+    });
+    it("goes at the end of the line under a PHP tool's directive, and only while the line ends in PHP code", () => {
+      for (const directive of ["// @phpstan-ignore-next-line", "// phpcs:ignore Generic.PHP.ForbiddenFunctions", "/** @psalm-suppress TaintedSql */"]) {
+        assert.equal(edit(php(`<?php\n${directive}\n$db->query($q);`, 2)).text, "$db->query($q); // nosemgrep: rule-b -- only test data", directive);
+      }
+      refused(php("<?php\n// phpcs:ignore\neval($x); ?>", 2), /another tool's directive/);
+    });
+    it("is refused where the lexer cannot tell: a short open tag, data after __halt_compiler", () => {
+      const cannot = /cannot tell safely/;
+      refused(php("<?xml version=\"1.0\"?>\n<?php\neval($x);", 2), cannot);
+      refused(php("<? eval($x);\n?>\n<?php\neval($x);", 3), cannot);
+      refused(php("<?php\n__halt_compiler();\ndata", 2), cannot);
+    });
+    it("keeps the reason from ending the code", () => {
+      const r = placeSuppression({ languageId: "php", lines: ["<?php", "eval($x);"], at: 1, marker: "nosemgrep: rule-b", reason: "safe ?> here", eol: "\n" });
+      assert.ok(r.ok && !r.edit.text.includes("?>"), JSON.stringify(r));
+    });
   });
 });
 
